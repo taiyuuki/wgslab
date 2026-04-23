@@ -1,13 +1,46 @@
 <div class="app-root flex h-screen w-screen flex-col overflow-hidden">
-    <header class="flex items-center bg-neutral-800">WGSLab</header>
+    <header class="flex items-center justify-between bg-neutral-800">
+        <span>WGSLab</span>
+        <button id="compile-button" type="button">Compile</button>
+    </header>
     <main class="flex flex-1 overflow-hidden">
         <div class="flex min-w-0 flex-1 flex-col border-r border-neutral-700">
+            <section class="channel-workspace">
+                <div class="channel-tabs" id="channel-tabs" role="tablist" aria-label="Shader channels"></div>
+                <div class="channel-inputs" id="channel-inputs" aria-label="Current channel inputs"></div>
+            </section>
             <uniform-set></uniform-set>
             <div id="editor-pane"></div>
         </div>
         <div class="resize-handle"></div>
         <div id="preview-pane" class="flex-1">
             <canvas id="gpu-canvas"></canvas>
+            <section class="error-panel hidden" id="error-panel" aria-live="polite">
+                <div class="error-panel-header">
+                    <span>Render Error</span>
+                </div>
+                <pre id="error-message"></pre>
+            </section>
         </div>
     </main>
+    <div class="input-picker hidden" id="input-picker">
+        <div class="input-picker-backdrop" data-close-input-picker="true"></div>
+        <section class="input-picker-panel" aria-modal="true" role="dialog">
+            <header class="input-picker-header">
+                <div>
+                    <div class="input-picker-kicker">Input Source</div>
+                    <h2 id="input-picker-title">Channel 0</h2>
+                </div>
+                <button class="input-picker-close" type="button" data-close-input-picker="true">×</button>
+            </header>
+            <nav class="input-picker-tabs" aria-label="Input source types">
+                <button class="input-picker-tab active" type="button">Channels</button>
+                <button class="input-picker-tab" type="button" disabled>Textures</button>
+                <button class="input-picker-tab" type="button" disabled>Music</button>
+                <button class="input-picker-tab" type="button" disabled>Keyboard</button>
+            </nav>
+            <div class="input-picker-options" id="input-picker-options"></div>
+        </section>
+    </div>
+    <confirm-dialog id="confirm-dialog"></confirm-dialog>
 </div>
