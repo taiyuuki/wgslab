@@ -146,8 +146,10 @@ export class App extends HTMLElement {
 
     private async initGPU() {
         this.canvas = this.querySelector('#gpu-canvas')
-
+        
         if (this.canvas) {
+            this.canvas.width = 1000
+            this.canvas.height = 1000
             this.renderer = await createWGSLRenderer(this.canvas)
             this.sampler = this.renderer.createSampler()
             this.initInputListeners()
@@ -1158,7 +1160,7 @@ export class App extends HTMLElement {
 
         // const scaleX = this.canvas.width / rect.width
         // const scaleY = this.canvas.height / rect.height
-
+        
         this.mouse.x = (event.clientX - rect.left) / rect.width
         this.mouse.y = 1 - (rect.bottom - event.clientY) / rect.height
     }
