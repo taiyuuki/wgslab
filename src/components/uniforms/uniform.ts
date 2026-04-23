@@ -16,7 +16,7 @@ export class UniformSet extends HTMLElement {
     isCollapsed = true
     private checkboxByName = new Map<BuiltinUniformName, HTMLInputElement>()
     private $checkedUniformList: HTMLElement | null = null
-    private $count: HTMLElement | null = null
+    private $count:              HTMLElement | null = null
 
     static get observedAttributes() { return ['checkedUniform'] }
 

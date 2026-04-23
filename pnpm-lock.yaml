@@ -18,8 +18,8 @@ importers:
         specifier: ^0.55.1
         version: 0.55.1
       wgsl-renderer:
-        specifier: ^0.4.2
-        version: 0.4.2
+        specifier: ^0.5.1
+        version: 0.5.1
     devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.2.4
@@ -1851,8 +1851,8 @@ packages:
     peerDependencies:
       eslint: ^8.57.0 || ^9.0.0 || ^10.0.0
 
-  wgsl-renderer@0.4.2:
-    resolution: {integrity: sha512-tsJJjmBMt0oHWs2eXtGVzO7C9YbOrBy3SpZdEnXs5SEQ3iXShwuawWfs/BhS72LvOJ2kFFCGubWpplEu94RMcg==}
+  wgsl-renderer@0.5.1:
+    resolution: {integrity: sha512-kIIvH+7zPyu285YQklF6P/0/HACuj+H2JtIQgB7gAnvGZPCWEwgd9XlfZNDut+u9mUgcPXoQ0GDSy4WqrEFKNg==}
 
   which-boxed-primitive@1.1.1:
     resolution: {integrity: sha512-TbX3mj8n0odCBFVlY8AxkqcHASw3L60jIuF8jFP78az3C2YhmGvqbHBpAjTRH2/xqYunrJ9g1jSyjCjpoWzIAA==}
@@ -4090,7 +4090,7 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  wgsl-renderer@0.4.2: {}
+  wgsl-renderer@0.5.1: {}
 
   which-boxed-primitive@1.1.1:
     dependencies:

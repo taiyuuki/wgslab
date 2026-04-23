@@ -1,7 +1,11 @@
 <div class="app-root flex h-screen w-screen flex-col overflow-hidden">
     <header class="flex items-center justify-between bg-neutral-800">
         <span>WGSLab</span>
-        <button id="compile-button" type="button">Compile</button>
+        <div class="header-actions">
+            <button id="new-project-button" type="button">New Project</button>
+            <button id="full-shader-button" type="button">Full WGSL</button>
+            <button id="compile-button" type="button">Compile</button>
+        </div>
     </header>
     <main class="flex flex-1 overflow-hidden">
         <div class="flex min-w-0 flex-1 flex-col border-r border-neutral-700">
@@ -34,12 +38,26 @@
                 <button class="input-picker-close" type="button" data-close-input-picker="true">×</button>
             </header>
             <nav class="input-picker-tabs" aria-label="Input source types">
-                <button class="input-picker-tab active" type="button">Channels</button>
-                <button class="input-picker-tab" type="button" disabled>Textures</button>
+                <button class="input-picker-tab active" type="button" data-input-picker-tab="channels">Channels</button>
+                <button class="input-picker-tab" type="button" data-input-picker-tab="textures">Textures</button>
                 <button class="input-picker-tab" type="button" disabled>Music</button>
                 <button class="input-picker-tab" type="button" disabled>Keyboard</button>
             </nav>
             <div class="input-picker-options" id="input-picker-options"></div>
+            <input class="hidden" id="texture-upload-input" type="file" accept="image/*">
+        </section>
+    </div>
+    <div class="full-shader-viewer hidden" id="full-shader-viewer">
+        <div class="full-shader-backdrop" data-close-full-shader="true"></div>
+        <section class="full-shader-panel" aria-modal="true" role="dialog">
+            <header class="full-shader-header">
+                <div>
+                    <div class="full-shader-kicker">Generated Shader</div>
+                    <h2 id="full-shader-title">Full WGSL</h2>
+                </div>
+                <button class="full-shader-close" type="button" data-close-full-shader="true">×</button>
+            </header>
+            <pre id="full-shader-code"></pre>
         </section>
     </div>
     <confirm-dialog id="confirm-dialog"></confirm-dialog>
