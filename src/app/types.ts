@@ -2,9 +2,10 @@ import type { BindingResource } from 'wgsl-renderer'
 import type { BuiltinUniformName } from '../tools/uniform'
 
 export type InputPickerTab = 'channels' | 'textures'
+export type ChannelInputTiming = 'current' | 'previous'
 
 export type ShaderChannelInput
-    = | { type: 'channel', channelId: string }
+    = | { type: 'channel', channelId: string, timing: ChannelInputTiming }
         | { type: 'texture', textureId: string }
 
 export type ShaderChannelInputSlot = ShaderChannelInput | null

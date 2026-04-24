@@ -9,9 +9,40 @@ import './components/confirm-dialog/confirm-dialog'
 import type { UniformSet } from './components/uniforms/uniform'
 import './components/uniforms/uniform'
 import { BUILTIN_TEXTURES, DEFAULT_BUFFER_SHADER, DEFAULT_IMAGE_SHADER, DEFAULT_NEW_CHANNEL_SHADER, DEFAULT_UNIFORM_CODE, DEFAULT_UNIFORM_LAYOUT, DEFAULT_UNIFORM_NAMES, PROJECT_SCHEMA_VERSION, SHADER_PREFIX } from './app/constants'
+import { buildChannelSchedule } from './app/channel-graph'
 import { clearProjectState as clearSavedProjectState, loadProjectState as loadSavedProjectState, persistProjectState as persistSavedProjectState } from './app/project-state'
 import { isShaderCompilationError, mapCompilationMessages, parseShaderDiagnostics } from './app/shader-diagnostics'
-import type { InputPickerTab, LoadedTexture, OptionalBindingResource, ProjectStateV1, ShaderBuildMeta, ShaderChannel, ShaderDiagnostic, TextureSource } from './app/types'
+import type { ChannelInputTiming, InputPickerTab, LoadedTexture, OptionalBindingResource, ProjectStateV1, ShaderBuildMeta, ShaderChannel, ShaderChannelInputSlot, ShaderDiagnostic, TextureSource } from './app/types'
+
+const TEXTURE_USAGE_TEXTURE_BINDING_COPY_DST = 0x04 | 0x02
+const TEXTURE_USAGE_TEXTURE_BINDING_RENDER_ATTACHMENT = 0x04 | 0x10
+const HISTORY_BLIT_SHADER = `struct VSOut {
+    @builtin(position) pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_main(@builtin(vertex_index) index: u32) -> VSOut {
+    var p = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    var out: VSOut;
+    out.pos = vec4<f32>(p[index], 0.0, 1.0);
+    out.uv = p[index] * 0.5 + vec2<f32>(0.5, 0.5);
+    out.uv.y = 1.0 - out.uv.y;
+
+    return out;
+}
+
+@group(0) @binding(0) var sourceTexture: texture_2d<f32>;
+@group(0) @binding(1) var sourceSampler: sampler;
+
+@fragment
+fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
+    return textureSample(sourceTexture, sourceSampler, in.uv);
+}`
 
 export class App extends HTMLElement {
     private editor:               monaco.editor.IStandaloneCodeEditor | null = null
@@ -25,6 +56,7 @@ export class App extends HTMLElement {
     private errorPanel:           HTMLElement | null = null
     private errorMessageEl:       HTMLElement | null = null
     private inputPicker:          HTMLElement | null = null
+    private inputPickerMode:      HTMLElement | null = null
     private inputPickerTitle:     HTMLElement | null = null
     private inputPickerOptions:   HTMLElement | null = null
     private fullShaderViewer:     HTMLElement | null = null
@@ -39,15 +71,23 @@ export class App extends HTMLElement {
     private activeUniformLayout = DEFAULT_UNIFORM_LAYOUT.layout
     private uniformLength = DEFAULT_UNIFORM_LAYOUT.totalFloatCount
     private frameCount = 0
+    private animationFrameId:    number | null = null
     private shaderResource:       BindingResource[] = []
     private unifroms:             Uniforms | null = null
     private sampler:              GPUSampler | null = null
     private errorMessage:         string | null = null
     private editingInputIndex:    number | null = null
+    private editingInputTiming:   ChannelInputTiming = 'current'
     private activeInputPickerTab: InputPickerTab = 'channels'
     private selectedUniformNames: BuiltinUniformName[] = [...DEFAULT_UNIFORM_NAMES]
     private uploadedTextures:     TextureSource[] = []
     private loadedTextures = new Map<string, LoadedTexture>()
+    private passOrderIds:         string[] = []
+    private historyTextures = new Map<string, GPUTexture>()
+    private historyViews = new Map<string, GPUTextureView>()
+    private pendingHistoryDestroy: GPUTexture[] = []
+    private historyBlitPipeline: GPURenderPipeline | null = null
+    private historyBlitSampler:  GPUSampler | null = null
     private shaderBuildMeta = new Map<string, ShaderBuildMeta>()
     private shaderDiagnostics = new Map<string, ShaderDiagnostic[]>()
     private activeChannelId = 'image'
@@ -74,6 +114,8 @@ export class App extends HTMLElement {
     }
 
     disconnectedCallback() {
+        this.stopRenderLoop()
+        const device = this.renderer?.getDevice()
         this.compileButton?.removeEventListener('click', this.handleCompileClick)
         this.newProjectButton?.removeEventListener('click', this.handleNewProjectClick)
         this.fullShaderButton?.removeEventListener('click', this.handleFullShaderClick)
@@ -89,6 +131,8 @@ export class App extends HTMLElement {
         window.removeEventListener('keydown', this.handleKeyDown)
         window.removeEventListener('keyup', this.handleKeyUp)
         window.removeEventListener('beforeunload', this.handleBeforeUnload)
+        this.destroyHistoryTextures()
+        this.flushPendingTextureDestroy(device)
         this.persistProjectState()
     }
 
@@ -124,6 +168,7 @@ export class App extends HTMLElement {
         this.errorPanel = this.querySelector('#error-panel')
         this.errorMessageEl = this.querySelector('#error-message')
         this.inputPicker = this.querySelector('#input-picker')
+        this.inputPickerMode = this.querySelector('#input-picker-mode')
         this.inputPickerTitle = this.querySelector('#input-picker-title')
         this.inputPickerOptions = this.querySelector('#input-picker-options')
         this.fullShaderViewer = this.querySelector('#full-shader-viewer')
@@ -262,6 +307,16 @@ export class App extends HTMLElement {
             return
         }
 
+        const timingButton = target.closest<HTMLButtonElement>('[data-input-timing]')
+
+        if (timingButton?.dataset.inputTiming === 'current' || timingButton?.dataset.inputTiming === 'previous') {
+            this.editingInputTiming = timingButton.dataset.inputTiming
+            this.applyEditingInputTiming()
+            this.renderInputPickerTiming()
+
+            return
+        }
+
         if (target.closest('[data-upload-texture]')) {
             this.textureUploadInput?.click()
 
@@ -321,16 +376,40 @@ export class App extends HTMLElement {
 
     async reRender() {
         if (this.renderer) {
+            const device = this.renderer.getDevice()
+            this.stopRenderLoop()
+            await this.waitForGpuIdle(device)
+            this.destroyHistoryTextures()
+            this.flushPendingTextureDestroy(device)
             this.renderer.reset()
             this.errorMessage = null
             this.shaderBuildMeta.clear()
             this.shaderDiagnostics.clear()
+            this.passOrderIds = []
             this.renderErrorMessage()
             this.renderEditorDiagnostics()
             this.recreateUniforms()
             await this.loadInputTextures()
 
-            this.channels.forEach(channel => {
+            const schedule = buildChannelSchedule(this.channels)
+
+            if (schedule.cycle) {
+                this.errorMessage = `Current input cycle detected: ${this.formatCycle(schedule.cycle)}\nUse Previous mode for feedback loops.`
+                this.renderErrorMessage()
+
+                return
+            }
+
+            const channelMap = new Map(this.channels.map(channel => [channel.id, channel]))
+            this.passOrderIds = this.withImageLast(schedule.order)
+
+            this.passOrderIds.forEach(channelId => {
+                const channel = channelMap.get(channelId)
+
+                if (!channel) {
+                    return
+                }
+
                 this.renderer!.addPass({
                     name:           channel.id,
                     shaderCode:     this.getShaderCode(channel),
@@ -345,12 +424,7 @@ export class App extends HTMLElement {
                 this.shaderDiagnostics.clear()
                 this.renderErrorMessage()
                 this.renderEditorDiagnostics()
-                this.renderer.loopRender(t => {
-                    
-                    if (this.unifroms) {
-                        this.applyUniformValues(t)
-                    }
-                })
+                this.startRenderLoop()
             }
             catch(e) {
                 this.errorMessage = this.mapRenderError(e)
@@ -461,7 +535,11 @@ export class App extends HTMLElement {
 
             const kind = document.createElement('div')
             kind.className = 'channel-input-kind'
-            kind.textContent = inputChannel ? 'Render texture' : inputTexture ? this.getTextureKind(inputTexture) : 'No input'
+            kind.textContent = inputChannel
+                ? input?.type === 'channel' && input.timing === 'previous'
+                    ? 'Render texture / Prev frame'
+                    : 'Render texture / Current'
+                : inputTexture ? this.getTextureKind(inputTexture) : 'No input'
 
             slot.append(indexLabel, name, kind)
 
@@ -520,21 +598,7 @@ export class App extends HTMLElement {
 
         channel.inputs.slice(0, 4).forEach((input, index) => {
             const i = index + 1
-            switch (input?.type) {
-                case 'channel':
-                    resources[i] = this.renderer!.getPassTexture(input.channelId)
-                    break
-                case 'texture':
-                    const texture = this.loadedTextures.get(input.textureId)
-        
-                    if (texture) {
-                        resources[i] = texture.view
-                    }
-                    break
-                default:
-                    resources[i] = void 0
-                    break
-            }
+            resources[i] = this.resolveInputResource(input)
         })
 
         if (channel.inputs.some(Boolean) && this.sampler) {
@@ -542,6 +606,50 @@ export class App extends HTMLElement {
         }
 
         return resources as BindingResource[]
+    }
+
+    private resolveInputResource(input: ShaderChannelInputSlot): OptionalBindingResource {
+        if (!this.renderer || !input) {
+            return void 0
+        }
+
+        if (input.type === 'texture') {
+            const texture = this.loadedTextures.get(input.textureId)
+
+            return texture?.view
+        }
+
+        if (input.timing === 'previous') {
+            return this.historyViews.get(input.channelId) ?? this.getOrCreateHistoryPlaceholder(input.channelId)
+        }
+
+        return this.renderer.getPassTexture(input.channelId)
+    }
+
+    private getOrCreateHistoryPlaceholder(channelId: string) {
+        if (!this.renderer) {
+            return void 0
+        }
+
+        const existing = this.historyViews.get(channelId)
+
+        if (existing) {
+            return existing
+        }
+
+        const width = this.canvas?.width ?? 1
+        const height = this.canvas?.height ?? 1
+        const texture = this.renderer.getDevice().createTexture({
+            size:   [Math.max(width, 1), Math.max(height, 1), 1],
+            format: 'rgba8unorm',
+            usage:  TEXTURE_USAGE_TEXTURE_BINDING_COPY_DST,
+        })
+        const view = texture.createView()
+
+        this.historyTextures.set(channelId, texture)
+        this.historyViews.set(channelId, view)
+
+        return view
     }
 
     private getChannelInputCode(channel: ShaderChannel) {
@@ -657,6 +765,7 @@ export class App extends HTMLElement {
         this.applyUniformNames(this.selectedUniformNames)
         this.uploadedTextures = []
         this.loadedTextures.clear()
+        this.destroyHistoryTextures()
         this.shaderBuildMeta.clear()
         this.shaderDiagnostics.clear()
         this.errorMessage = null
@@ -684,7 +793,7 @@ export class App extends HTMLElement {
                 id:     'image',
                 name:   'Image',
                 code:   DEFAULT_IMAGE_SHADER,
-                inputs: [{ type: 'channel', channelId: 'buffer-a' }],
+                inputs: [{ type: 'channel', channelId: 'buffer-a', timing: 'current' }],
             },
         ]
     }
@@ -705,12 +814,15 @@ export class App extends HTMLElement {
     private openInputPicker(inputIndex: number) {
         this.saveActiveChannelCode()
         this.editingInputIndex = inputIndex
+        const selectedInput = this.getActiveChannel()?.inputs[inputIndex]
+        this.editingInputTiming = selectedInput?.type === 'channel' ? selectedInput.timing : 'current'
         this.renderInputPicker()
         this.inputPicker?.classList.remove('hidden')
     }
 
     private closeInputPicker() {
         this.editingInputIndex = null
+        this.editingInputTiming = 'current'
         this.inputPicker?.classList.add('hidden')
     }
 
@@ -733,7 +845,7 @@ export class App extends HTMLElement {
     }
 
     private renderInputPicker() {
-        if (!this.inputPickerTitle || !this.inputPickerOptions || this.editingInputIndex === null) {
+        if (!this.inputPickerTitle || !this.inputPickerOptions || !this.inputPickerMode || this.editingInputIndex === null) {
             return
         }
 
@@ -742,6 +854,8 @@ export class App extends HTMLElement {
 
         this.inputPickerTitle.textContent = `Channel ${this.editingInputIndex}`
         this.renderInputPickerTabs()
+        this.inputPickerMode.classList.toggle('hidden', this.activeInputPickerTab !== 'channels')
+        this.renderInputPickerTiming()
 
         const emptyButton = this.createInputSourceButton({
             active: !selectedInput,
@@ -781,7 +895,9 @@ export class App extends HTMLElement {
         const channelButtons = selectableChannels.map(channel => {
             const button = this.createInputSourceButton({
                 active: selectedInput?.type === 'channel' && selectedInput.channelId === channel.id,
-                kind:   'Render texture',
+                kind:   selectedInput?.type === 'channel' && selectedInput.channelId === channel.id
+                    ? selectedInput.timing === 'previous' ? 'Render texture / Prev frame' : 'Render texture / Current'
+                    : 'Render texture',
                 name:   channel.name,
             })
             button.dataset.sourceChannelId = channel.id
@@ -790,6 +906,29 @@ export class App extends HTMLElement {
         })
 
         this.inputPickerOptions.replaceChildren(emptyButton, ...channelButtons)
+    }
+
+    private renderInputPickerTiming() {
+        this.inputPickerMode?.querySelectorAll<HTMLButtonElement>('[data-input-timing]').forEach(button => {
+            button.classList.toggle('active', button.dataset.inputTiming === this.editingInputTiming)
+        })
+    }
+
+    private applyEditingInputTiming() {
+        if (this.editingInputIndex === null) {
+            return
+        }
+
+        const activeChannel = this.getActiveChannel()
+        const input = activeChannel?.inputs[this.editingInputIndex]
+
+        if (input?.type !== 'channel') {
+            return
+        }
+
+        input.timing = this.editingInputTiming
+        this.renderChannelInputs()
+        this.persistProjectState()
     }
 
     private renderInputPickerTabs() {
@@ -839,7 +978,9 @@ export class App extends HTMLElement {
             return
         }
 
-        activeChannel.inputs[this.editingInputIndex] = channelId ? { type: 'channel', channelId } : null
+        activeChannel.inputs[this.editingInputIndex] = channelId
+            ? { type: 'channel', channelId, timing: this.editingInputTiming }
+            : null
         this.renderChannelInputs()
         this.closeInputPicker()
         this.persistProjectState()
@@ -874,6 +1015,53 @@ export class App extends HTMLElement {
         const size = texture.width && texture.height ? ` ${texture.width}x${texture.height}` : ''
 
         return `${texture.id.startsWith('builtin:') ? 'Built-in texture' : 'Uploaded texture'}${size}`
+    }
+
+    private startRenderLoop() {
+        if (!this.renderer) {
+            return
+        }
+
+        const render = (t: number) => {
+            if (!this.renderer) {
+                return
+            }
+
+            this.updatePassBindGroups()
+
+            if (this.unifroms) {
+                this.applyUniformValues(t)
+            }
+
+            this.renderer.renderFrame()
+            this.copyPassOutputsToHistory()
+            this.frameCount++
+            this.animationFrameId = requestAnimationFrame(render)
+        }
+
+        this.animationFrameId = requestAnimationFrame(render)
+    }
+
+    private stopRenderLoop() {
+        if (this.animationFrameId === null) {
+            return
+        }
+
+        cancelAnimationFrame(this.animationFrameId)
+        this.animationFrameId = null
+    }
+
+    private async waitForGpuIdle(device?: GPUDevice) {
+        if (!device) {
+            return
+        }
+
+        try {
+            await device.queue.onSubmittedWorkDone()
+        }
+        catch {
+            // Ignore queue failures and continue reset flow.
+        }
     }
 
     private async loadInputTextures() {
@@ -916,6 +1104,168 @@ export class App extends HTMLElement {
             source: hydratedSource,
             view:   texture.texture.createView(),
         })
+    }
+
+    private updatePassBindGroups() {
+        if (!this.renderer) {
+            return
+        }
+
+        this.passOrderIds.forEach(channelId => {
+            const channel = this.channels.find(item => item.id === channelId)
+            const pass = this.renderer!.getPassByName(channelId)
+
+            if (!channel || !pass) {
+                return
+            }
+
+            pass.passResources = this.getChannelResources(channel)
+        })
+    }
+
+    private copyPassOutputsToHistory() {
+        if (!this.renderer) {
+            return
+        }
+
+        const device = this.renderer.getDevice()
+        const encoder = device.createCommandEncoder()
+        let copied = false
+
+        this.channels.forEach(channel => {
+            const sourceTexture = this.renderer!.getPassTextureRaw(channel.id)
+            const sourceView = this.renderer!.resolveTextureRef(this.renderer!.getPassTexture(channel.id))
+            const pipeline = this.getHistoryBlitPipeline(sourceTexture?.format ?? 'bgra8unorm')
+
+            if (!sourceTexture || !pipeline || !this.historyBlitSampler) {
+                return
+            }
+
+            const history = this.ensureHistoryTexture(channel.id, sourceTexture)
+            const bindGroup = device.createBindGroup({
+                layout:  pipeline.getBindGroupLayout(0),
+                entries: [
+                    { binding: 0, resource: sourceView },
+                    { binding: 1, resource: this.historyBlitSampler },
+                ],
+            })
+            const pass = encoder.beginRenderPass({
+                colorAttachments: [{
+                    view:       history.createView(),
+                    clearValue: { r: 0, g: 0, b: 0, a: 1 },
+                    loadOp:     'clear',
+                    storeOp:    'store',
+                }],
+            })
+
+            pass.setPipeline(pipeline)
+            pass.setBindGroup(0, bindGroup)
+            pass.draw(3, 1, 0, 0)
+            pass.end()
+            copied = true
+        })
+
+        if (copied) {
+            device.queue.submit([encoder.finish()])
+        }
+    }
+
+    private ensureHistoryTexture(channelId: string, source: GPUTexture) {
+        const existing = this.historyTextures.get(channelId)
+
+        if (existing
+            && existing.width === source.width
+            && existing.height === source.height
+            && existing.format === source.format) {
+            return existing
+        }
+
+        if (existing) {
+            this.deferTextureDestroy(existing)
+        }
+
+        const texture = this.renderer!.getDevice().createTexture({
+            size:   [source.width, source.height, 1],
+            format: source.format,
+            usage:  TEXTURE_USAGE_TEXTURE_BINDING_RENDER_ATTACHMENT,
+        })
+
+        this.historyTextures.set(channelId, texture)
+        this.historyViews.set(channelId, texture.createView())
+
+        return texture
+    }
+
+    private destroyHistoryTextures() {
+        this.historyTextures.forEach(texture => this.pendingHistoryDestroy.push(texture))
+        this.historyTextures.clear()
+        this.historyViews.clear()
+    }
+
+    private deferTextureDestroy(texture: GPUTexture) {
+        this.pendingHistoryDestroy.push(texture)
+    }
+
+    private flushPendingTextureDestroy(device?: GPUDevice) {
+        if (this.pendingHistoryDestroy.length === 0) {
+            return
+        }
+
+        const textures = this.pendingHistoryDestroy.splice(0)
+
+        if (!device) {
+            textures.forEach(texture => texture.destroy())
+
+            return
+        }
+
+        void device.queue.onSubmittedWorkDone()
+            .catch(() => void 0)
+            .then(() => {
+                textures.forEach(texture => texture.destroy())
+            })
+    }
+
+    private getHistoryBlitPipeline(format: GPUTextureFormat) {
+        if (!this.renderer) {
+            return null
+        }
+
+        if (!this.historyBlitSampler) {
+            this.historyBlitSampler = this.renderer.createSampler({
+                magFilter:    'linear',
+                minFilter:    'linear',
+                addressModeU: 'clamp-to-edge',
+                addressModeV: 'clamp-to-edge',
+            })
+        }
+
+        if (this.historyBlitPipeline) {
+            return this.historyBlitPipeline
+        }
+
+        const device = this.renderer.getDevice()
+        const module = device.createShaderModule({
+            code: HISTORY_BLIT_SHADER,
+        })
+
+        this.historyBlitPipeline = device.createRenderPipeline({
+            layout: 'auto',
+            vertex: {
+                module,
+                entryPoint: 'vs_main',
+            },
+            fragment: {
+                module,
+                entryPoint: 'fs_main',
+                targets: [{ format }],
+            },
+            primitive: {
+                topology: 'triangle-list',
+            },
+        })
+
+        return this.historyBlitPipeline
     }
 
     private hydrateTextureSource(source: TextureSource) {
@@ -1032,6 +1382,23 @@ export class App extends HTMLElement {
         }
 
         return id
+    }
+
+    private withImageLast(channelIds: string[]) {
+        const imageId = 'image'
+        const ordered = channelIds.filter(id => id !== imageId)
+
+        if (channelIds.includes(imageId)) {
+            ordered.push(imageId)
+        }
+
+        return ordered
+    }
+
+    private formatCycle(cycle: string[]) {
+        const idToName = new Map(this.channels.map(channel => [channel.id, channel.name]))
+
+        return cycle.map(id => idToName.get(id) ?? id).join(' -> ')
     }
 
     private renderErrorMessage() {

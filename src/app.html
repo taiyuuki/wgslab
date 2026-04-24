@@ -43,6 +43,13 @@
                 <button class="input-picker-tab" type="button" disabled>Music</button>
                 <button class="input-picker-tab" type="button" disabled>Keyboard</button>
             </nav>
+            <div class="input-picker-mode hidden" id="input-picker-mode">
+                <span>Channel Timing</span>
+                <div class="input-picker-mode-controls">
+                    <button class="input-picker-mode-button active" type="button" data-input-timing="current">Current Frame</button>
+                    <button class="input-picker-mode-button" type="button" data-input-timing="previous">Previous Frame</button>
+                </div>
+            </div>
             <div class="input-picker-options" id="input-picker-options"></div>
             <input class="hidden" id="texture-upload-input" type="file" accept="image/*">
         </section>

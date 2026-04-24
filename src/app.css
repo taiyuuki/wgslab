@@ -302,6 +302,7 @@ canvas {
     align-items: center;
     justify-content: space-between;
     border-bottom: 1px solid #272727;
+    margin-top: 10px;
     padding: 18px 20px 16px;
 }
 
@@ -346,6 +347,50 @@ canvas {
     overflow-x: auto;
     border-bottom: 1px solid #262626;
     padding: 10px 14px 0;
+}
+
+.input-picker-mode {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    border-bottom: 1px solid #262626;
+    padding: 10px 16px;
+}
+
+.input-picker-mode.hidden {
+    display: none;
+}
+
+.input-picker-mode > span {
+    color: #8e8e8e;
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+}
+
+.input-picker-mode-controls {
+    display: flex;
+    gap: 8px;
+}
+
+.input-picker-mode-button {
+    border: 1px solid #313131;
+    border-radius: 999px;
+    background: #1a1a1a;
+    color: #a0a0a0;
+    cursor: pointer;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 700;
+    padding: 5px 12px;
+}
+
+.input-picker-mode-button.active {
+    border-color: #3f8cff;
+    background: #16304d;
+    color: #e4f0ff;
 }
 
 .input-picker-tab {

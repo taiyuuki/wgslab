@@ -1,6 +1,6 @@
 import { BUILTIN_UNIFORMS, type BuiltinUniformName } from '../tools/uniform'
 import { BUILTIN_TEXTURES, DEFAULT_IMAGE_SHADER, DEFAULT_UNIFORM_NAMES, PROJECT_SCHEMA_VERSION, PROJECT_STORAGE_KEY } from './constants'
-import type { ProjectStateV1, ShaderChannel, ShaderChannelInputSlot, TextureSource } from './types'
+import type { ChannelInputTiming, ProjectStateV1, ShaderChannel, ShaderChannelInputSlot, TextureSource } from './types'
 
 export function loadProjectState(): ProjectStateV1 | null {
     try {
@@ -117,6 +117,7 @@ function normalizeInputs(inputs: ShaderChannelInputSlot[], channelIds: Set<strin
             return {
                 type:      'channel',
                 channelId: input.channelId,
+                timing:    getChannelInputTiming(input.timing),
             }
         }
 
@@ -158,4 +159,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isBuiltinUniformName(value: unknown): value is BuiltinUniformName {
     return typeof value === 'string' && value in BUILTIN_UNIFORMS
+}
+
+function getChannelInputTiming(value: unknown): ChannelInputTiming {
+    return value === 'previous' ? 'previous' : 'current'
 }
