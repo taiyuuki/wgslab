@@ -43,7 +43,7 @@ export function createProjectStateSnapshot(params: CreateProjectStateParams): Pr
         version:         PROJECT_SCHEMA_VERSION,
         activeChannelId,
         uniforms:        [...selectedUniformNames],
-        textures:        [...uploadedTextures],
+        textures:        uploadedTextures.map(texture => ({ ...texture })),
         channels:        channels.map(channel => ({
             id:     channel.id,
             name:   channel.name,
