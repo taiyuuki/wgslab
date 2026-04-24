@@ -3,29 +3,44 @@ import { createWGSLRenderer } from 'wgsl-renderer'
 import app_template from './app.html?raw'
 import app_css from './app.css?inline'
 import { monaco } from './editor/editor-env'
-import { type BuiltinUniformName, type UniformChangeDetail, type UniformLayout, calculateUniformLayout, createUniformCode, createUniformValues, getUniformFloatOffset } from './tools/uniform'
+import { type BuiltinUniformName, type UniformChangeDetail, type UniformLayout, getUniformFloatOffset } from './tools/uniform'
 import type { ConfirmDialog } from './components/confirm-dialog/confirm-dialog'
 import './components/confirm-dialog/confirm-dialog'
 import type { UniformSet } from './components/uniforms/uniform'
 import './components/uniforms/uniform'
-import { BUILTIN_TEXTURES, DEFAULT_BUFFER_SHADER, DEFAULT_IMAGE_SHADER, DEFAULT_NEW_CHANNEL_SHADER, DEFAULT_UNIFORM_CODE, DEFAULT_UNIFORM_LAYOUT, DEFAULT_UNIFORM_NAMES, PROJECT_SCHEMA_VERSION, SHADER_PREFIX } from './app/constants'
+import { BUILTIN_TEXTURES, DEFAULT_NEW_CHANNEL_SHADER, DEFAULT_UNIFORM_CODE, DEFAULT_UNIFORM_LAYOUT, DEFAULT_UNIFORM_NAMES, SHADER_PREFIX } from './app/constants'
 import { buildChannelSchedule } from './app/channel-graph'
 import { PlaybackClock } from './app/controllers/clock'
+import { RenderLoopController } from './app/controllers/render-loop'
 import { FrameStatsTracker } from './app/controllers/stats'
 import { clearProjectState as clearSavedProjectState, loadProjectState as loadSavedProjectState, persistProjectState as persistSavedProjectState } from './app/project-state'
 import { isShaderCompilationError, mapCompilationMessages, parseShaderDiagnostics } from './app/shader-diagnostics'
-import type { ChannelInputTiming, InputPickerTab, LoadedTexture, OptionalBindingResource, ProjectStateV1, ShaderBuildMeta, ShaderChannel, ShaderChannelInputSlot, ShaderDiagnostic, TextureSource } from './app/types'
+import type { ChannelInputTiming, ChannelShaderRequirements, InputPickerTab, LoadedTexture, OptionalBindingResource, ShaderBuildMeta, ShaderChannel, ShaderChannelInputSlot, ShaderDiagnostic, TextureSource } from './app/types'
+import { renderChannelInputs as renderChannelInputsView, renderChannelTabs as renderChannelTabsView } from './app/views/channel-controls'
+import { refreshLiveMetricsDom as refreshLiveMetricsDomView, renderInputDebugPanel } from './app/views/input-debug'
+import { applyInputPickerTiming, renderInputPicker as renderInputPickerView } from './app/views/input-picker'
+import { renderPreviewControls as renderPreviewControlsView, renderPreviewStats as renderPreviewStatsView } from './app/views/preview-controls'
+import { updatePassBindings } from './app/render/pass-bindings'
+import {
+    countChannelReferences,
+    createChannelId,
+    createDefaultChannels,
+    formatCycle as formatCycleText,
+    getNextActiveChannelAfterDelete,
+    getNextChannelName,
+    insertChannelBeforeImage,
+    withImageLast as placeImageLast,
+    removeChannelAndClearReferences,
+    setChannelInput,
+    setTextureInput,
+} from './app/services/project-mutations'
+import { createLoadedProjectStateSnapshot, createProjectStateSnapshot, createUniformSelectionConfig } from './app/services/project-persistence'
 
 const TEXTURE_USAGE_TEXTURE_BINDING_COPY_DST = 0x04 | 0x02
 const TEXTURE_USAGE_TEXTURE_BINDING_RENDER_ATTACHMENT = 0x04 | 0x10
 interface ShadertoyChannelUniforms {
     time:       Uniforms
     resolution: Uniforms
-}
-interface ChannelShaderRequirements {
-    usesUniforms:           boolean
-    usesIChannelTime:       boolean
-    usesIChannelResolution: boolean
 }
 const HISTORY_BLIT_SHADER = `struct VSOut {
     @builtin(position) pos: vec4<f32>,
@@ -96,7 +111,7 @@ export class App extends HTMLElement {
     private activeUniformLayout = DEFAULT_UNIFORM_LAYOUT.layout
     private uniformLength = DEFAULT_UNIFORM_LAYOUT.totalFloatCount
     private frameCount = 0
-    private animationFrameId:        number | null = null
+    private renderLoop = new RenderLoopController()
     private clock = new PlaybackClock(0)
     private frameStats = new FrameStatsTracker()
     private resizeObserver:          ResizeObserver | null = null
@@ -131,7 +146,7 @@ export class App extends HTMLElement {
     private compiledChannelRequirements = new Map<string, ChannelShaderRequirements>()
     private shaderDiagnostics = new Map<string, ShaderDiagnostic[]>()
     private activeChannelId = 'image'
-    private channels:                ShaderChannel[] = this.createDefaultChannels()
+    private channels:                ShaderChannel[] = createDefaultChannels()
     private mouse = { x: 0, y: 0, down: 0 }
     private pressedKeys = new Set<string>()
     private keyboard = { keyCode: 0, down: 0, modifiers: 0 }
@@ -467,7 +482,7 @@ export class App extends HTMLElement {
         if (timingButton?.dataset.inputTiming === 'current' || timingButton?.dataset.inputTiming === 'previous') {
             this.editingInputTiming = timingButton.dataset.inputTiming
             this.applyEditingInputTiming()
-            this.renderInputPickerTiming()
+            applyInputPickerTiming(this.inputPickerMode, this.editingInputTiming)
 
             return
         }
@@ -667,46 +682,28 @@ export class App extends HTMLElement {
     }
 
     private renderPreviewControls() {
-        const paused = this.clock.isPaused()
-        const isRecording = this.mediaRecorder?.state === 'recording'
-        const isFullscreen = this.isPreviewFullscreen()
-
-        if (this.previewPlayToggle) {
-            this.previewPlayToggle.textContent = paused ? '▶' : '⏸'
-            this.previewPlayToggle.classList.toggle('active', paused)
-            this.previewPlayToggle.setAttribute('aria-label', paused ? 'Play' : 'Pause')
-        }
-
-        if (this.previewRecordToggle) {
-            this.previewRecordToggle.classList.toggle('recording', isRecording)
-            this.previewRecordToggle.setAttribute('aria-label', isRecording ? 'Stop recording' : 'Start recording')
-            this.previewRecordToggle.textContent = isRecording ? '⏹' : '⏺'
-        }
-
-        if (this.previewMuteToggle) {
-            this.previewMuteToggle.classList.toggle('active', this.isMuted)
-            this.previewMuteToggle.textContent = this.isMuted ? '🔇' : '🔈'
-            this.previewMuteToggle.setAttribute('aria-label', this.isMuted ? 'Unmute' : 'Mute')
-        }
-
-        if (this.previewFullscreenToggle) {
-            this.previewFullscreenToggle.classList.toggle('active', isFullscreen)
-            this.previewFullscreenToggle.textContent = isFullscreen ? '⤡' : '⤢'
-            this.previewFullscreenToggle.setAttribute('aria-label', isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen')
-        }
+        renderPreviewControlsView({
+            previewPlayToggle:       this.previewPlayToggle,
+            previewRecordToggle:     this.previewRecordToggle,
+            previewMuteToggle:       this.previewMuteToggle,
+            previewFullscreenToggle: this.previewFullscreenToggle,
+            paused:                  this.clock.isPaused(),
+            isRecording:             this.mediaRecorder?.state === 'recording',
+            isMuted:                 this.isMuted,
+            isFullscreen:            this.isPreviewFullscreen(),
+        })
     }
 
     private renderPreviewStats(timeMs: number) {
-        const resolution = `${this.canvas?.width ?? 0} x ${this.canvas?.height ?? 0}`
-        if (this.previewResolution) {
-            this.previewResolution.textContent = resolution
-        }
-        if (this.previewFps) {
-            this.previewFps.textContent = this.frameStats.getFps().toFixed(1)
-        }
-        if (this.previewTime) {
-            this.previewTime.textContent = `${(timeMs / 1000).toFixed(2)}s`
-        }
+        renderPreviewStatsView({
+            previewResolution: this.previewResolution,
+            previewFps:        this.previewFps,
+            previewTime:       this.previewTime,
+            canvasWidth:       this.canvas?.width ?? 0,
+            canvasHeight:      this.canvas?.height ?? 0,
+            fps:               this.frameStats.getFps(),
+            timeMs,
+        })
     }
 
     private resetPlaybackClock(nowMs: number) {
@@ -862,303 +859,59 @@ export class App extends HTMLElement {
         if (!this.channelTabs) {
             return
         }
-
-        const addButton = document.createElement('button')
-        addButton.type = 'button'
-        addButton.className = 'add-channel-button'
-        addButton.dataset.addChannel = 'true'
-        addButton.textContent = '+'
-        addButton.setAttribute('aria-label', 'Add channel')
-
-        const tabs = this.channels.map(channel => {
-            const button = document.createElement('button')
-            button.type = 'button'
-            button.className = `channel-tab${channel.id === this.activeChannelId ? ' active' : ''}`
-            button.dataset.channelId = channel.id
-            button.setAttribute('role', 'tab')
-            button.setAttribute('aria-selected', String(channel.id === this.activeChannelId))
-
-            const label = document.createElement('span')
-            label.className = 'channel-tab-label'
-            label.textContent = channel.name
-
-            button.append(label)
-
-            if (channel.id !== 'image') {
-                const deleteButton = document.createElement('span')
-                deleteButton.className = 'delete-channel-button'
-                deleteButton.dataset.deleteChannelId = channel.id
-                deleteButton.textContent = '×'
-                deleteButton.setAttribute('aria-label', `Delete ${channel.name}`)
-                deleteButton.setAttribute('role', 'button')
-
-                button.append(deleteButton)
-            }
-
-            return button
-        })
-
-        this.channelTabs.replaceChildren(addButton, ...tabs)
+        renderChannelTabsView(this.channelTabs, this.channels, this.activeChannelId)
     }
 
     private renderChannelInputs() {
         if (!this.channelInputs) {
             return
         }
-
-        const activeChannel = this.getActiveChannel()
-        const slots = Array.from({ length: 4 }, (_, index) => {
-            const input = activeChannel?.inputs[index] ?? null
-            const inputChannel = input?.type === 'channel' ? this.channels.find(channel => channel.id === input.channelId) : null
-            const inputTexture = input?.type === 'texture' ? this.getTextureSource(input.textureId) : null
-            const slot = document.createElement('div')
-            slot.className = `channel-input-slot${inputChannel || inputTexture ? '' : ' empty'}`
-            slot.dataset.inputIndex = String(index)
-
-            const indexLabel = document.createElement('span')
-            indexLabel.className = 'channel-input-index'
-            indexLabel.textContent = `Channel ${index}`
-
-            const name = document.createElement('div')
-            name.className = 'channel-input-name'
-            name.textContent = inputChannel?.name ?? inputTexture?.name ?? 'Empty'
-
-            const kind = document.createElement('div')
-            kind.className = 'channel-input-kind'
-            kind.textContent = inputChannel
-                ? input?.type === 'channel' && input.timing === 'previous'
-                    ? 'Render texture / Prev frame'
-                    : 'Render texture / Current'
-                : inputTexture ? this.getTextureKind(inputTexture) : 'No input'
-
-            slot.append(indexLabel, name, kind)
-
-            return slot
+        renderChannelInputsView({
+            container:        this.channelInputs,
+            activeChannel:    this.getActiveChannel(),
+            channels:         this.channels,
+            getTextureSource: textureId => this.getTextureSource(textureId),
+            getTextureKind:   texture => this.getTextureKind(texture),
         })
-
-        this.channelInputs.replaceChildren(...slots)
     }
 
     private renderInputDebug() {
         if (!this.inputDebugEl) {
             return
         }
-
-        const channel = this.getActiveChannel()
-
-        if (!channel) {
-            this.inputDebugEl.classList.add('empty')
-            this.inputDebugEl.replaceChildren()
-
-            return
-        }
-
-        const requirements = this.compiledChannelRequirements.get(channel.id)
-        const header = document.createElement('button')
-        header.type = 'button'
-        header.className = 'input-debug-header'
-        header.dataset.inputDebugToggle = 'true'
-        const titleWrap = document.createElement('span')
-        titleWrap.className = 'input-debug-title-wrap'
-        const title = document.createElement('span')
-        title.className = 'input-debug-title'
-        title.textContent = `Input Debug · ${channel.name}`
-        const chip = document.createElement('span')
-        chip.className = 'input-debug-chip'
-        chip.textContent = requirements ? 'Compiled' : 'Not compiled'
-        titleWrap.append(title, chip)
-        const toggleIcon = document.createElement('span')
-        toggleIcon.className = `input-debug-toggle-icon${this.inputDebugCollapsed ? ' collapsed' : ''}`
-        toggleIcon.textContent = '▾'
-        header.append(titleWrap, toggleIcon)
-
-        const body = document.createElement('div')
-        body.className = `input-debug-body${this.inputDebugCollapsed ? ' collapsed' : ''}`
-        const subtitle = document.createElement('div')
-        subtitle.className = 'input-debug-subtitle'
-        subtitle.textContent = requirements
-            ? `Compiled snapshot · iChannelTime: ${requirements.usesIChannelTime ? 'on' : 'off'}, iChannelResolution: ${requirements.usesIChannelResolution ? 'on' : 'off'}`
-            : 'Not compiled yet. Click Compile to refresh runtime bindings.'
-
-        const grid = document.createElement('div')
-        grid.className = 'input-debug-grid'
         const canvasWidth = this.canvas?.width ?? 0
         const canvasHeight = this.canvas?.height ?? 0
-
-        for (let i = 0; i < 4; i++) {
-            const input = channel.inputs[i] ?? null
-            const card = document.createElement('div')
-            card.className = 'input-debug-card'
-            card.dataset.inputDebugIndex = String(i)
-            const heading = document.createElement('strong')
-            heading.textContent = `Binding ${i + 1} · Channel ${i}`
-            const source = document.createElement('span')
-            const size = document.createElement('span')
-            const resolution = this.getInputResolution(input, canvasWidth, canvasHeight)
-
-            if (!input) {
-                source.textContent = 'Source: empty'
-            }
-            else if (input.type === 'channel') {
-                const sourceChannel = this.channels.find(item => item.id === input.channelId)
-                source.textContent = `Source: ${sourceChannel?.name ?? input.channelId} (${input.timing})`
-            }
-            else {
-                const texture = this.getTextureSource(input.textureId)
-                source.textContent = `Source: ${texture?.name ?? input.textureId} (texture)`
-            }
-
-            size.textContent = `Resolution: ${resolution.width} x ${resolution.height}`
-            card.append(heading, source, size)
-            grid.append(card)
-        }
-
-        body.append(subtitle, grid)
-        body.append(this.createFrameGraphSection())
-        body.append(this.createLiveMetricsSection())
-        this.inputDebugEl.classList.remove('empty')
-        this.inputDebugEl.replaceChildren(header, body)
+        renderInputDebugPanel({
+            root:                        this.inputDebugEl,
+            activeChannel:               this.getActiveChannel(),
+            channels:                    this.channels,
+            compiledChannelRequirements: this.compiledChannelRequirements,
+            passOrderIds:                this.passOrderIds,
+            inputDebugCollapsed:         this.inputDebugCollapsed,
+            liveMetricsEnabled:          this.liveMetricsEnabled,
+            canvasWidth,
+            canvasHeight,
+            getChannelName:              channelId => this.getChannelName(channelId),
+            getTextureSource:            textureId => this.getTextureSource(textureId),
+            getInputResolution:          (input, width, height) => this.getInputResolution(input, width, height),
+            describeChannelInputs:       (channel, width, height) => this.describeChannelInputs(channel, width, height),
+        })
         this.refreshLiveMetricsDom(performance.now(), true)
     }
 
-    private createFrameGraphSection() {
-        const section = document.createElement('section')
-        section.className = 'input-debug-section'
-        const heading = document.createElement('div')
-        heading.className = 'input-debug-section-title'
-        heading.textContent = 'Frame Graph'
-        const content = document.createElement('div')
-        content.className = 'input-debug-section-content'
-
-        if (this.passOrderIds.length === 0) {
-            content.textContent = 'No compiled pass graph yet.'
-            section.append(heading, content)
-
-            return section
-        }
-
-        const flow = document.createElement('div')
-        flow.className = 'frame-graph-flow'
-        flow.textContent = this.passOrderIds.map(channelId => this.getChannelName(channelId)).join(' → ')
-        const list = document.createElement('div')
-        list.className = 'frame-graph-list'
-        const canvasWidth = this.canvas?.width ?? 0
-        const canvasHeight = this.canvas?.height ?? 0
-
-        this.passOrderIds.forEach(channelId => {
-            const channel = this.channels.find(item => item.id === channelId)
-
-            if (!channel) {
-                return
-            }
-
-            const row = document.createElement('div')
-            row.className = 'frame-pass-row'
-            const name = document.createElement('strong')
-            name.textContent = channel.name
-            const uniforms = this.compiledChannelRequirements.get(channel.id)
-            const tags = document.createElement('span')
-            tags.textContent = uniforms
-                ? `U:${uniforms.usesUniforms ? 'on' : 'off'} · t:${uniforms.usesIChannelTime ? 'on' : 'off'} · res:${uniforms.usesIChannelResolution ? 'on' : 'off'}`
-                : 'Not compiled'
-            const resolution = document.createElement('span')
-            resolution.textContent = `Output: ${canvasWidth} x ${canvasHeight}`
-            const inputs = document.createElement('span')
-            inputs.textContent = this.describeChannelInputs(channel, canvasWidth, canvasHeight)
-            row.append(name, tags, resolution, inputs)
-            list.append(row)
-        })
-
-        content.append(flow, list)
-        section.append(heading, content)
-
-        return section
-    }
-
-    private createLiveMetricsSection() {
-        const section = document.createElement('section')
-        section.className = 'input-debug-section'
-        section.dataset.liveMetricsRoot = 'true'
-        const headingRow = document.createElement('div')
-        headingRow.className = 'live-metrics-header'
-        const heading = document.createElement('div')
-        heading.className = 'input-debug-section-title'
-        heading.textContent = 'Live Metrics'
-        const toggle = document.createElement('button')
-        toggle.type = 'button'
-        toggle.className = `input-debug-chip input-debug-chip-button${this.liveMetricsEnabled ? ' active' : ''}`
-        toggle.dataset.liveMetricsToggle = 'true'
-        toggle.textContent = this.liveMetricsEnabled ? 'On' : 'Off'
-        headingRow.append(heading, toggle)
-        const content = document.createElement('div')
-        content.className = 'input-debug-section-content'
-        const summary = document.createElement('div')
-        summary.className = 'live-metrics-summary'
-        summary.dataset.liveMetricsSummary = 'true'
-
-        if (!this.liveMetricsEnabled) {
-            summary.textContent = 'Disabled. Enable to sample frame CPU submit and per-pass bind update costs.'
-            content.append(summary)
-            section.append(headingRow, content)
-
-            return section
-        }
-
-        content.append(summary)
-
-        const list = document.createElement('div')
-        list.className = 'live-metrics-list'
-        this.passOrderIds.forEach(channelId => {
-            const row = document.createElement('div')
-            row.className = 'live-metrics-row'
-            const passName = document.createElement('span')
-            passName.textContent = this.getChannelName(channelId)
-            const passMetric = document.createElement('span')
-            passMetric.dataset.livePassBindMs = channelId
-            passMetric.textContent = 'bind 0.000 ms'
-            row.append(passName, passMetric)
-            list.append(row)
-        })
-        content.append(list)
-        section.append(headingRow, content)
-
-        return section
-    }
-
     private refreshLiveMetricsDom(nowMs: number, force = false) {
-        if (!this.inputDebugEl || this.inputDebugCollapsed || !this.liveMetricsEnabled) {
-            return
-        }
-
-        if (!force && nowMs - this.lastLiveMetricsRefreshMs < 250) {
-            return
-        }
-
-        const root = this.inputDebugEl.querySelector<HTMLElement>('[data-live-metrics-root]')
-
-        if (!root) {
-            return
-        }
-
-        const summary = root.querySelector<HTMLElement>('[data-live-metrics-summary]')
-
-        if (summary) {
-            const bindTotal = this.passOrderIds.reduce((total, channelId) => total + (this.passBindUpdateCostMs.get(channelId) ?? 0), 0)
-            summary.textContent = `Frame #${this.frameCount} · submit ${this.lastFrameCpuSubmitMs.toFixed(3)} ms · bind total ${bindTotal.toFixed(3)} ms`
-        }
-
-        this.passOrderIds.forEach(channelId => {
-            const cell = root.querySelector<HTMLElement>(`[data-live-pass-bind-ms="${channelId}"]`)
-
-            if (!cell) {
-                return
-            }
-
-            const bindMs = this.passBindUpdateCostMs.get(channelId) ?? 0
-            cell.textContent = `bind ${bindMs.toFixed(3)} ms`
+        this.lastLiveMetricsRefreshMs = refreshLiveMetricsDomView({
+            root:                 this.inputDebugEl,
+            inputDebugCollapsed:  this.inputDebugCollapsed,
+            liveMetricsEnabled:   this.liveMetricsEnabled,
+            nowMs,
+            force,
+            lastRefreshMs:        this.lastLiveMetricsRefreshMs,
+            passOrderIds:         this.passOrderIds,
+            passBindUpdateCostMs: this.passBindUpdateCostMs,
+            frameCount:           this.frameCount,
+            lastFrameCpuSubmitMs: this.lastFrameCpuSubmitMs,
         })
-
-        this.lastLiveMetricsRefreshMs = nowMs
     }
 
     private describeChannelInputs(channel: ShaderChannel, canvasWidth: number, canvasHeight: number) {
@@ -1355,21 +1108,14 @@ export class App extends HTMLElement {
     private addChannel() {
         this.saveActiveChannelCode()
 
-        const channelName = this.getNextChannelName()
+        const channelName = getNextChannelName(this.channels)
         const channel: ShaderChannel = {
-            id:     this.createChannelId(channelName),
+            id:     createChannelId(channelName, this.channels),
             name:   channelName,
             code:   DEFAULT_NEW_CHANNEL_SHADER,
             inputs: [],
         }
-        const imageIndex = this.channels.findIndex(item => item.id === 'image')
-
-        if (imageIndex === -1) {
-            this.channels.push(channel)
-        }
-        else {
-            this.channels.splice(imageIndex, 0, channel)
-        }
+        this.channels = insertChannelBeforeImage(this.channels, channel)
 
         this.activeChannelId = channel.id
         this.editor?.setValue(channel.code)
@@ -1382,33 +1128,27 @@ export class App extends HTMLElement {
             return
         }
 
-        const channelIndex = this.channels.findIndex(channel => channel.id === channelId)
+        const removed = removeChannelAndClearReferences(this.channels, channelId)
 
-        if (channelIndex === -1) {
+        if (!removed) {
             return
         }
 
-        const channel = this.channels[channelIndex]
-        const referenceCount = this.channels.reduce((count, item) => {
-            return count + item.inputs.filter(input => input?.type === 'channel' && input.channelId === channelId).length
-        }, 0)
-        const confirmed = await this.confirmDeleteChannel(channel.name, referenceCount)
+        const referenceCount = countChannelReferences(this.channels, channelId)
+        const confirmed = await this.confirmDeleteChannel(removed.removedChannel.name, referenceCount)
 
         if (!confirmed) {
             return
         }
 
         this.saveActiveChannelCode()
-        this.channels.splice(channelIndex, 1)
+        this.channels = removed.channels
         this.shaderDiagnostics.delete(channelId)
         this.shaderBuildMeta.delete(channelId)
-        this.channels.forEach(channel => {
-            channel.inputs = channel.inputs.map(input => input?.type === 'channel' && input.channelId === channelId ? null : input)
-        })
 
         if (this.activeChannelId === channelId) {
-            const nextChannel = this.channels[channelIndex] ?? this.channels[channelIndex - 1] ?? this.channels[0]
-            this.activeChannelId = nextChannel?.id ?? 'image'
+            this.activeChannelId = getNextActiveChannelAfterDelete(this.channels, removed.channelIndex, 'image')
+            const nextChannel = this.channels.find(channel => channel.id === this.activeChannelId)
             this.editor?.setValue(nextChannel?.code ?? '')
         }
 
@@ -1433,7 +1173,7 @@ export class App extends HTMLElement {
     }
 
     private resetProject() {
-        this.channels = this.createDefaultChannels()
+        this.channels = createDefaultChannels()
         this.activeChannelId = 'image'
         this.selectedUniformNames = [...DEFAULT_UNIFORM_NAMES]
         this.applyUniformNames(this.selectedUniformNames)
@@ -1462,23 +1202,6 @@ export class App extends HTMLElement {
         this.renderEditorDiagnostics()
         clearSavedProjectState()
         this.reRender()
-    }
-
-    private createDefaultChannels(): ShaderChannel[] {
-        return [
-            {
-                id:     'buffer-a',
-                name:   'Buffer A',
-                code:   DEFAULT_BUFFER_SHADER,
-                inputs: [],
-            },
-            {
-                id:     'image',
-                name:   'Image',
-                code:   DEFAULT_IMAGE_SHADER,
-                inputs: [{ type: 'channel', channelId: 'buffer-a', timing: 'current' }],
-            },
-        ]
     }
 
     private confirmDeleteChannel(channelName: string, referenceCount: number) {
@@ -1531,69 +1254,19 @@ export class App extends HTMLElement {
         if (!this.inputPickerTitle || !this.inputPickerOptions || !this.inputPickerMode || this.editingInputIndex === null) {
             return
         }
-
-        const activeChannel = this.getActiveChannel()
-        const selectedInput = activeChannel?.inputs[this.editingInputIndex] ?? null
-
-        this.inputPickerTitle.textContent = `Channel ${this.editingInputIndex}`
-        this.renderInputPickerTabs()
-        this.inputPickerMode.classList.toggle('hidden', this.activeInputPickerTab !== 'channels')
-        this.renderInputPickerTiming()
-
-        const emptyButton = this.createInputSourceButton({
-            active: !selectedInput,
-            kind:   'No input',
-            name:   'Empty',
-        })
-        emptyButton.dataset.clearInput = 'true'
-        emptyButton.classList.add('empty-source')
-
-        if (this.activeInputPickerTab === 'textures') {
-            const uploadButton = this.createInputSourceButton({
-                active: false,
-                kind:   'Local image',
-                name:   'Upload Texture',
-            })
-            uploadButton.dataset.uploadTexture = 'true'
-            uploadButton.classList.add('upload-source')
-
-            const textureButtons = this.getTextureSources().map(texture => {
-                const button = this.createInputSourceButton({
-                    active:     selectedInput?.type === 'texture' && selectedInput.textureId === texture.id,
-                    kind:       this.getTextureKind(texture),
-                    name:       texture.name,
-                    previewUrl: texture.url,
-                })
-                button.dataset.sourceTextureId = texture.id
-
-                return button
-            })
-
-            this.inputPickerOptions.replaceChildren(emptyButton, uploadButton, ...textureButtons)
-
-            return
-        }
-
-        const selectableChannels = this.channels.filter(channel => channel.id !== this.activeChannelId && channel.id !== 'image')
-        const channelButtons = selectableChannels.map(channel => {
-            const button = this.createInputSourceButton({
-                active: selectedInput?.type === 'channel' && selectedInput.channelId === channel.id,
-                kind:   selectedInput?.type === 'channel' && selectedInput.channelId === channel.id
-                    ? selectedInput.timing === 'previous' ? 'Render texture / Prev frame' : 'Render texture / Current'
-                    : 'Render texture',
-                name: channel.name,
-            })
-            button.dataset.sourceChannelId = channel.id
-
-            return button
-        })
-
-        this.inputPickerOptions.replaceChildren(emptyButton, ...channelButtons)
-    }
-
-    private renderInputPickerTiming() {
-        this.inputPickerMode?.querySelectorAll<HTMLButtonElement>('[data-input-timing]').forEach(button => {
-            button.classList.toggle('active', button.dataset.inputTiming === this.editingInputTiming)
+        renderInputPickerView({
+            inputPicker:          this.inputPicker,
+            inputPickerTitle:     this.inputPickerTitle,
+            inputPickerMode:      this.inputPickerMode,
+            inputPickerOptions:   this.inputPickerOptions,
+            editingInputIndex:    this.editingInputIndex,
+            activeInputPickerTab: this.activeInputPickerTab,
+            editingInputTiming:   this.editingInputTiming,
+            activeChannelId:      this.activeChannelId,
+            activeChannel:        this.getActiveChannel(),
+            channels:             this.channels,
+            textures:             this.getTextureSources(),
+            getTextureKind:       texture => this.getTextureKind(texture),
         })
     }
 
@@ -1615,56 +1288,24 @@ export class App extends HTMLElement {
         this.persistProjectState()
     }
 
-    private renderInputPickerTabs() {
-        this.inputPicker?.querySelectorAll<HTMLButtonElement>('[data-input-picker-tab]').forEach(button => {
-            button.classList.toggle('active', button.dataset.inputPickerTab === this.activeInputPickerTab)
-        })
-    }
-
-    private createInputSourceButton(options: { active: boolean, kind: string, name: string, previewUrl?: string }) {
-        const button = document.createElement('button')
-        button.type = 'button'
-        button.className = `input-source-card${options.active ? ' active' : ''}`
-
-        if (options.previewUrl) {
-            const preview = document.createElement('div')
-            preview.className = 'input-source-preview'
-
-            const image = document.createElement('img')
-            image.src = options.previewUrl
-            image.alt = ''
-
-            preview.append(image)
-            button.append(preview)
-        }
-
-        const name = document.createElement('span')
-        name.className = 'input-source-name'
-        name.textContent = options.name
-
-        const kind = document.createElement('span')
-        kind.className = 'input-source-kind'
-        kind.textContent = options.kind
-
-        button.append(name, kind)
-
-        return button
-    }
-
     private setActiveChannelInput(channelId: string | null) {
         if (this.editingInputIndex === null) {
             return
         }
 
-        const activeChannel = this.getActiveChannel()
+        const nextChannels = setChannelInput(
+            this.channels,
+            this.activeChannelId,
+            this.editingInputIndex,
+            channelId,
+            this.editingInputTiming,
+        )
 
-        if (!activeChannel) {
+        if (!nextChannels) {
             return
         }
 
-        activeChannel.inputs[this.editingInputIndex] = channelId
-            ? { type: 'channel', channelId, timing: this.editingInputTiming }
-            : null
+        this.channels = nextChannels
         this.renderChannelInputs()
         this.renderInputDebug()
         this.closeInputPicker()
@@ -1676,13 +1317,22 @@ export class App extends HTMLElement {
             return
         }
 
-        const activeChannel = this.getActiveChannel()
-
-        if (!activeChannel || !this.getTextureSource(textureId)) {
+        if (!this.getTextureSource(textureId)) {
             return
         }
 
-        activeChannel.inputs[this.editingInputIndex] = { type: 'texture', textureId }
+        const nextChannels = setTextureInput(
+            this.channels,
+            this.activeChannelId,
+            this.editingInputIndex,
+            textureId,
+        )
+
+        if (!nextChannels) {
+            return
+        }
+
+        this.channels = nextChannels
         this.renderChannelInputs()
         this.renderInputDebug()
         this.closeInputPicker()
@@ -1708,7 +1358,7 @@ export class App extends HTMLElement {
             return
         }
 
-        const render = (t: number) => {
+        this.renderLoop.start((t: number) => {
             if (!this.renderer) {
                 return
             }
@@ -1737,19 +1387,11 @@ export class App extends HTMLElement {
 
             this.renderPreviewStats(frameState.timeMs)
             this.refreshLiveMetricsDom(performance.now())
-            this.animationFrameId = requestAnimationFrame(render)
-        }
-
-        this.animationFrameId = requestAnimationFrame(render)
+        })
     }
 
     private stopRenderLoop() {
-        if (this.animationFrameId === null) {
-            return
-        }
-
-        cancelAnimationFrame(this.animationFrameId)
-        this.animationFrameId = null
+        this.renderLoop.stop()
     }
 
     private async waitForGpuIdle(device?: GPUDevice) {
@@ -1813,24 +1455,13 @@ export class App extends HTMLElement {
         if (!this.renderer) {
             return
         }
-
-        this.passOrderIds.forEach(channelId => {
-            const channel = this.channels.find(item => item.id === channelId)
-            const pass = this.renderer!.getPassByName(channelId)
-
-            if (!channel || !pass) {
-                return
-            }
-
-            if (!this.liveMetricsEnabled) {
-                pass.passResources = this.getChannelResources(channel)
-
-                return
-            }
-
-            const start = performance.now()
-            pass.passResources = this.getChannelResources(channel)
-            this.passBindUpdateCostMs.set(channelId, performance.now() - start)
+        updatePassBindings({
+            renderer:             this.renderer,
+            channels:             this.channels,
+            passOrderIds:         this.passOrderIds,
+            liveMetricsEnabled:   this.liveMetricsEnabled,
+            passBindUpdateCostMs: this.passBindUpdateCostMs,
+            getChannelResources:  channel => this.getChannelResources(channel),
         })
     }
 
@@ -2123,82 +1754,37 @@ export class App extends HTMLElement {
             return
         }
 
-        this.channels = state.channels
-        this.activeChannelId = state.activeChannelId
-        this.uploadedTextures = state.textures ?? []
-        this.applyUniformNames(state.uniforms)
+        const snapshot = createLoadedProjectStateSnapshot(state)
+        this.channels = snapshot.channels
+        this.activeChannelId = snapshot.activeChannelId
+        this.uploadedTextures = snapshot.uploadedTextures
+        this.applyUniformNames(snapshot.uniforms)
     }
 
     private persistProjectState() {
         this.saveActiveChannelCode()
-
-        const state: ProjectStateV1 = {
-            version:         PROJECT_SCHEMA_VERSION,
-            activeChannelId: this.activeChannelId,
-            uniforms:        this.selectedUniformNames,
-            textures:        this.uploadedTextures,
-            channels:        this.channels.map(channel => ({
-                id:     channel.id,
-                name:   channel.name,
-                code:   channel.code,
-                inputs: [...channel.inputs],
-            })),
-        }
-
-        persistSavedProjectState(state)
+        persistSavedProjectState(createProjectStateSnapshot({
+            activeChannelId:      this.activeChannelId,
+            selectedUniformNames: this.selectedUniformNames,
+            uploadedTextures:     this.uploadedTextures,
+            channels:             this.channels,
+        }))
     }
 
     private applyUniformNames(names: BuiltinUniformName[]) {
-        this.selectedUniformNames = names
-        const uniforms = createUniformValues(names)
-        const layout = calculateUniformLayout(uniforms)
-        this.uniformCode = createUniformCode(uniforms)
-        this.uniformLayout = layout.layout
-        this.uniformLength = layout.totalFloatCount
-    }
-
-    private getNextChannelName() {
-        const usedNames = new Set(this.channels.map(channel => channel.name))
-
-        for (let i = 0; i < 26; i++) {
-            const name = `Buffer ${String.fromCharCode(65 + i)}`
-
-            if (!usedNames.has(name)) {
-                return name
-            }
-        }
-
-        return `Channel ${this.channels.length + 1}`
-    }
-
-    private createChannelId(name: string) {
-        const baseId = name.toLowerCase().replace(/\s+/g, '-')
-        let id = baseId
-        let index = 2
-
-        while (this.channels.some(channel => channel.id === id)) {
-            id = `${baseId}-${index}`
-            index++
-        }
-
-        return id
+        const config = createUniformSelectionConfig(names)
+        this.selectedUniformNames = config.selectedUniformNames
+        this.uniformCode = config.uniformCode
+        this.uniformLayout = config.uniformLayout
+        this.uniformLength = config.uniformLength
     }
 
     private withImageLast(channelIds: string[]) {
-        const imageId = 'image'
-        const ordered = channelIds.filter(id => id !== imageId)
-
-        if (channelIds.includes(imageId)) {
-            ordered.push(imageId)
-        }
-
-        return ordered
+        return placeImageLast(channelIds)
     }
 
     private formatCycle(cycle: string[]) {
-        const idToName = new Map(this.channels.map(channel => [channel.id, channel.name]))
-
-        return cycle.map(id => idToName.get(id) ?? id).join(' -> ')
+        return formatCycleText(cycle, this.channels)
     }
 
     private renderErrorMessage() {

@@ -62,3 +62,9 @@ export interface ShaderCompilationError {
     messages: GPUCompilationMessage[]
     pass:     string
 }
+
+export interface ChannelShaderRequirements {
+    usesUniforms:           boolean
+    usesIChannelTime:       boolean
+    usesIChannelResolution: boolean
+}
