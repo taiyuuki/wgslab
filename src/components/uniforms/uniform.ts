@@ -39,7 +39,7 @@ export class UniformSet extends HTMLElement {
         }
 
         const renderCollapseState = () => {
-            $panelBody.classList.toggle('hidden', this.isCollapsed)
+            $panelBody.classList.toggle('collapsed', this.isCollapsed)
             $toggle.setAttribute('aria-expanded', String(!this.isCollapsed))
             $toggleIcon.classList.toggle('-rotate-90', this.isCollapsed)
         }

@@ -64,7 +64,7 @@ export function buildChannelSchedule(channels: ShaderChannel[]): ChannelSchedule
 }
 
 function findCycle(channels: ShaderChannel[], channelIds: Set<string>) {
-    const state = new Map<string, 'visiting' | 'done'>()
+    const state = new Map<string, 'done' | 'visiting'>()
     const stack: string[] = []
     const cycle: string[] = []
 

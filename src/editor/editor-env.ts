@@ -50,7 +50,9 @@ monaco.languages.setMonarchTokensProvider('wgsl', {
         'sign', 'sin', 'sinh', 'smoothstep', 'sqrt', 'step', 'storageBarrier',
         'tan', 'tanh', 'transpose', 'trunc', 'unpack2x16float', 'unpack2x16snorm',
         'unpack2x16unorm', 'unpack4x8snorm', 'unpack4x8unorm', 'workgroupBarrier',
-        'workgroupUniformLoad', 'uniforms', 'channel0', 'channel1', 'channel2', 'channel3', 'channelSampler',
+        'workgroupUniformLoad', 
+        'uniforms', 'channel0', 'channel1', 'channel2', 'channel3', 'channelSampler',
+        'iChannelTime', 'iChannelResolution',
     ],
 
     operators: [

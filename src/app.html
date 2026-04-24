@@ -7,24 +7,50 @@
             <button id="compile-button" type="button">Compile</button>
         </div>
     </header>
-    <main class="flex flex-1 overflow-hidden">
-        <div class="flex min-w-0 flex-1 flex-col border-r border-neutral-700">
+    <main class="workspace-main flex min-h-0 flex-1 overflow-hidden">
+        <div class="editor-column flex min-h-0 min-w-0 flex-col border-r border-neutral-700">
             <section class="channel-workspace">
                 <div class="channel-tabs" id="channel-tabs" role="tablist" aria-label="Shader channels"></div>
-                <div class="channel-inputs" id="channel-inputs" aria-label="Current channel inputs"></div>
             </section>
             <uniform-set></uniform-set>
             <div id="editor-pane"></div>
+            <section class="channel-inputs-wrap">
+                <div class="channel-inputs" id="channel-inputs" aria-label="Current channel inputs"></div>
+                <div class="input-debug" id="input-debug" aria-live="polite"></div>
+            </section>
         </div>
         <div class="resize-handle"></div>
-        <div id="preview-pane" class="flex-1">
-            <canvas id="gpu-canvas"></canvas>
-            <section class="error-panel hidden" id="error-panel" aria-live="polite">
-                <div class="error-panel-header">
-                    <span>Render Error</span>
+        <div id="preview-pane">
+            <div class="preview-stage-viewport" id="preview-stage-viewport">
+                <div class="preview-canvas-shell" id="preview-canvas-shell">
+                    <canvas id="gpu-canvas"></canvas>
+                    <section class="error-panel hidden" id="error-panel" aria-live="polite">
+                        <div class="error-panel-header">
+                            <span>Render Error</span>
+                        </div>
+                        <pre id="error-message"></pre>
+                    </section>
                 </div>
-                <pre id="error-message"></pre>
-            </section>
+            </div>
+            <div class="player-bar" id="player-bar" aria-live="polite">
+                <div class="player-left">
+                    <button class="player-icon-button" id="preview-reset-time" type="button"
+                        aria-label="Reset time">↺</button>
+                    <button class="player-icon-button" id="preview-play-toggle" type="button"
+                        aria-label="Pause">⏸</button>
+                    <span class="player-metric"><span id="preview-resolution">0 x 0</span></span>
+                    <span class="player-metric"><span id="preview-fps">0.0</span></span>
+                </div>
+                <div class="player-right">
+                    <span class="player-metric"><span id="preview-time">0.00s</span></span>
+                    <button class="player-icon-button" id="preview-record-toggle" type="button"
+                        aria-label="Start recording">⏺</button>
+                    <button class="player-icon-button" id="preview-mute-toggle" type="button"
+                        aria-label="Mute">🔈</button>
+                    <button class="player-icon-button" id="preview-fullscreen-toggle" type="button"
+                        aria-label="Enter fullscreen">⤢</button>
+                </div>
+            </div>
         </div>
     </main>
     <div class="input-picker hidden" id="input-picker">
@@ -46,8 +72,10 @@
             <div class="input-picker-mode hidden" id="input-picker-mode">
                 <span>Channel Timing</span>
                 <div class="input-picker-mode-controls">
-                    <button class="input-picker-mode-button active" type="button" data-input-timing="current">Current Frame</button>
-                    <button class="input-picker-mode-button" type="button" data-input-timing="previous">Previous Frame</button>
+                    <button class="input-picker-mode-button active" type="button" data-input-timing="current">Current
+                        Frame</button>
+                    <button class="input-picker-mode-button" type="button" data-input-timing="previous">Previous
+                        Frame</button>
                 </div>
             </div>
             <div class="input-picker-options" id="input-picker-options"></div>

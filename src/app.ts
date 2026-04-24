@@ -10,12 +10,23 @@ import type { UniformSet } from './components/uniforms/uniform'
 import './components/uniforms/uniform'
 import { BUILTIN_TEXTURES, DEFAULT_BUFFER_SHADER, DEFAULT_IMAGE_SHADER, DEFAULT_NEW_CHANNEL_SHADER, DEFAULT_UNIFORM_CODE, DEFAULT_UNIFORM_LAYOUT, DEFAULT_UNIFORM_NAMES, PROJECT_SCHEMA_VERSION, SHADER_PREFIX } from './app/constants'
 import { buildChannelSchedule } from './app/channel-graph'
+import { PlaybackClock } from './app/controllers/clock'
+import { FrameStatsTracker } from './app/controllers/stats'
 import { clearProjectState as clearSavedProjectState, loadProjectState as loadSavedProjectState, persistProjectState as persistSavedProjectState } from './app/project-state'
 import { isShaderCompilationError, mapCompilationMessages, parseShaderDiagnostics } from './app/shader-diagnostics'
 import type { ChannelInputTiming, InputPickerTab, LoadedTexture, OptionalBindingResource, ProjectStateV1, ShaderBuildMeta, ShaderChannel, ShaderChannelInputSlot, ShaderDiagnostic, TextureSource } from './app/types'
 
 const TEXTURE_USAGE_TEXTURE_BINDING_COPY_DST = 0x04 | 0x02
 const TEXTURE_USAGE_TEXTURE_BINDING_RENDER_ATTACHMENT = 0x04 | 0x10
+interface ShadertoyChannelUniforms {
+    time:       Uniforms
+    resolution: Uniforms
+}
+interface ChannelShaderRequirements {
+    usesUniforms:           boolean
+    usesIChannelTime:       boolean
+    usesIChannelResolution: boolean
+}
 const HISTORY_BLIT_SHADER = `struct VSOut {
     @builtin(position) pos: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -43,55 +54,84 @@ fn vs_main(@builtin(vertex_index) index: u32) -> VSOut {
 fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
     return textureSample(sourceTexture, sourceSampler, in.uv);
 }`
+const SHADERTOY_CHANNEL_TIME_UNIFORM_CODE = '@group(0) @binding(6) var<uniform> iChannelTime: vec4f;\n'
+const SHADERTOY_CHANNEL_RESOLUTION_UNIFORM_CODE = '@group(0) @binding(7) var<uniform> iChannelResolution: array<vec4f, 4>;\n'
 
 export class App extends HTMLElement {
-    private editor:               monaco.editor.IStandaloneCodeEditor | null = null
-    private canvas:               HTMLCanvasElement | null = null
-    private compileButton:        HTMLButtonElement | null = null
-    private newProjectButton:     HTMLButtonElement | null = null
-    private fullShaderButton:     HTMLButtonElement | null = null
-    private uniformSet:           UniformSet | null = null
-    private channelTabs:          HTMLElement | null = null
-    private channelInputs:        HTMLElement | null = null
-    private errorPanel:           HTMLElement | null = null
-    private errorMessageEl:       HTMLElement | null = null
-    private inputPicker:          HTMLElement | null = null
-    private inputPickerMode:      HTMLElement | null = null
-    private inputPickerTitle:     HTMLElement | null = null
-    private inputPickerOptions:   HTMLElement | null = null
-    private fullShaderViewer:     HTMLElement | null = null
-    private fullShaderTitle:      HTMLElement | null = null
-    private fullShaderCode:       HTMLElement | null = null
-    private textureUploadInput:   HTMLInputElement | null = null
-    private confirmDialog:        ConfirmDialog | null = null
-    private renderer:             WGSLRenderer | null = null
+    private editor:                  monaco.editor.IStandaloneCodeEditor | null = null
+    private canvas:                  HTMLCanvasElement | null = null
+    private compileButton:           HTMLButtonElement | null = null
+    private newProjectButton:        HTMLButtonElement | null = null
+    private fullShaderButton:        HTMLButtonElement | null = null
+    private uniformSet:              UniformSet | null = null
+    private channelTabs:             HTMLElement | null = null
+    private channelInputs:           HTMLElement | null = null
+    private inputDebugEl:            HTMLElement | null = null
+    private errorPanel:              HTMLElement | null = null
+    private errorMessageEl:          HTMLElement | null = null
+    private inputPicker:             HTMLElement | null = null
+    private inputPickerMode:         HTMLElement | null = null
+    private inputPickerTitle:        HTMLElement | null = null
+    private inputPickerOptions:      HTMLElement | null = null
+    private fullShaderViewer:        HTMLElement | null = null
+    private fullShaderTitle:         HTMLElement | null = null
+    private fullShaderCode:          HTMLElement | null = null
+    private previewPlayToggle:       HTMLButtonElement | null = null
+    private previewResetTime:        HTMLButtonElement | null = null
+    private previewRecordToggle:     HTMLButtonElement | null = null
+    private previewMuteToggle:       HTMLButtonElement | null = null
+    private previewFullscreenToggle: HTMLButtonElement | null = null
+    private previewTime:             HTMLElement | null = null
+    private previewFps:              HTMLElement | null = null
+    private previewResolution:       HTMLElement | null = null
+    private previewPane:             HTMLElement | null = null
+    private previewStageViewport:    HTMLElement | null = null
+    private playerBar:               HTMLElement | null = null
+    private textureUploadInput:      HTMLInputElement | null = null
+    private confirmDialog:           ConfirmDialog | null = null
+    private renderer:                WGSLRenderer | null = null
     private shaderCode = ''
     private uniformCode = DEFAULT_UNIFORM_CODE
     private uniformLayout = DEFAULT_UNIFORM_LAYOUT.layout
     private activeUniformLayout = DEFAULT_UNIFORM_LAYOUT.layout
     private uniformLength = DEFAULT_UNIFORM_LAYOUT.totalFloatCount
     private frameCount = 0
-    private animationFrameId:    number | null = null
-    private shaderResource:       BindingResource[] = []
-    private unifroms:             Uniforms | null = null
-    private sampler:              GPUSampler | null = null
-    private errorMessage:         string | null = null
-    private editingInputIndex:    number | null = null
-    private editingInputTiming:   ChannelInputTiming = 'current'
-    private activeInputPickerTab: InputPickerTab = 'channels'
-    private selectedUniformNames: BuiltinUniformName[] = [...DEFAULT_UNIFORM_NAMES]
-    private uploadedTextures:     TextureSource[] = []
+    private animationFrameId:        number | null = null
+    private clock = new PlaybackClock(0)
+    private frameStats = new FrameStatsTracker()
+    private resizeObserver:          ResizeObserver | null = null
+    private isMuted = false
+    private mediaRecorder:           MediaRecorder | null = null
+    private recordedChunks:          BlobPart[] = []
+    private hidePlayerBarTimer:      number | null = null
+    private fullscreenBarHidden = false
+    private liveMetricsEnabled = false
+    private lastLiveMetricsRefreshMs = 0
+    private lastFrameCpuSubmitMs = 0
+    private passBindUpdateCostMs = new Map<string, number>()
+    private shaderResource:          BindingResource[] = []
+    private unifroms:                Uniforms | null = null
+    private shadertoyUniforms = new Map<string, ShadertoyChannelUniforms>()
+    private sampler:                 GPUSampler | null = null
+    private errorMessage:            string | null = null
+    private editingInputIndex:       number | null = null
+    private inputDebugCollapsed = true
+    private editingInputTiming:      ChannelInputTiming = 'current'
+    private activeInputPickerTab:    InputPickerTab = 'channels'
+    private selectedUniformNames:    BuiltinUniformName[] = [...DEFAULT_UNIFORM_NAMES]
+    private uploadedTextures:        TextureSource[] = []
     private loadedTextures = new Map<string, LoadedTexture>()
-    private passOrderIds:         string[] = []
+    private passOrderIds:            string[] = []
     private historyTextures = new Map<string, GPUTexture>()
     private historyViews = new Map<string, GPUTextureView>()
-    private pendingHistoryDestroy: GPUTexture[] = []
-    private historyBlitPipeline: GPURenderPipeline | null = null
-    private historyBlitSampler:  GPUSampler | null = null
+    private pendingHistoryDestroy:   GPUTexture[] = []
+    private historyBlitPipeline:     GPURenderPipeline | null = null
+    private historyBlitSampler:      GPUSampler | null = null
     private shaderBuildMeta = new Map<string, ShaderBuildMeta>()
+    private compiledChannelRequirements = new Map<string, ChannelShaderRequirements>()
     private shaderDiagnostics = new Map<string, ShaderDiagnostic[]>()
     private activeChannelId = 'image'
-    private channels:             ShaderChannel[] = this.createDefaultChannels()
+    private channels:                ShaderChannel[] = this.createDefaultChannels()
     private mouse = { x: 0, y: 0, down: 0 }
     private pressedKeys = new Set<string>()
     private keyboard = { keyCode: 0, down: 0, modifiers: 0 }
@@ -119,9 +159,19 @@ export class App extends HTMLElement {
         this.compileButton?.removeEventListener('click', this.handleCompileClick)
         this.newProjectButton?.removeEventListener('click', this.handleNewProjectClick)
         this.fullShaderButton?.removeEventListener('click', this.handleFullShaderClick)
+        this.previewPlayToggle?.removeEventListener('click', this.handlePreviewPlayToggleClick)
+        this.previewResetTime?.removeEventListener('click', this.handlePreviewResetTimeClick)
+        this.previewRecordToggle?.removeEventListener('click', this.handlePreviewRecordToggleClick)
+        this.previewMuteToggle?.removeEventListener('click', this.handlePreviewMuteToggleClick)
+        this.previewFullscreenToggle?.removeEventListener('click', this.handlePreviewFullscreenToggleClick)
+        this.previewPane?.removeEventListener('pointermove', this.handlePreviewPanePointerActivity)
+        this.previewPane?.removeEventListener('pointerdown', this.handlePreviewPanePointerActivity)
+        this.playerBar?.removeEventListener('mouseenter', this.handlePlayerBarMouseEnter)
+        this.playerBar?.removeEventListener('mouseleave', this.handlePlayerBarMouseLeave)
         this.uniformSet?.removeEventListener('uniformchange', this.handleUniformChange)
         this.channelTabs?.removeEventListener('click', this.handleChannelTabClick)
         this.channelInputs?.removeEventListener('click', this.handleChannelInputClick)
+        this.inputDebugEl?.removeEventListener('click', this.handleInputDebugClick)
         this.inputPicker?.removeEventListener('click', this.handleInputPickerClick)
         this.fullShaderViewer?.removeEventListener('click', this.handleFullShaderViewerClick)
         this.textureUploadInput?.removeEventListener('change', this.handleTextureUploadChange)
@@ -131,6 +181,11 @@ export class App extends HTMLElement {
         window.removeEventListener('keydown', this.handleKeyDown)
         window.removeEventListener('keyup', this.handleKeyUp)
         window.removeEventListener('beforeunload', this.handleBeforeUnload)
+        document.removeEventListener('fullscreenchange', this.handleFullscreenChange)
+        this.clearHidePlayerBarTimer()
+        this.resizeObserver?.disconnect()
+        this.resizeObserver = null
+        this.stopRecording()
         this.destroyHistoryTextures()
         this.flushPendingTextureDestroy(device)
         this.persistProjectState()
@@ -165,6 +220,7 @@ export class App extends HTMLElement {
         this.uniformSet = this.querySelector<UniformSet>('uniform-set')
         this.channelTabs = this.querySelector('#channel-tabs')
         this.channelInputs = this.querySelector('#channel-inputs')
+        this.inputDebugEl = this.querySelector('#input-debug')
         this.errorPanel = this.querySelector('#error-panel')
         this.errorMessageEl = this.querySelector('#error-message')
         this.inputPicker = this.querySelector('#input-picker')
@@ -175,17 +231,41 @@ export class App extends HTMLElement {
         this.fullShaderTitle = this.querySelector('#full-shader-title')
         this.fullShaderCode = this.querySelector('#full-shader-code')
         this.textureUploadInput = this.querySelector('#texture-upload-input')
+        this.previewPlayToggle = this.querySelector('#preview-play-toggle')
+        this.previewResetTime = this.querySelector('#preview-reset-time')
+        this.previewRecordToggle = this.querySelector('#preview-record-toggle')
+        this.previewMuteToggle = this.querySelector('#preview-mute-toggle')
+        this.previewFullscreenToggle = this.querySelector('#preview-fullscreen-toggle')
+        this.previewTime = this.querySelector('#preview-time')
+        this.previewFps = this.querySelector('#preview-fps')
+        this.previewResolution = this.querySelector('#preview-resolution')
+        this.previewPane = this.querySelector('#preview-pane')
+        this.previewStageViewport = this.querySelector('#preview-stage-viewport')
+        this.playerBar = this.querySelector('#player-bar')
         this.confirmDialog = this.querySelector('#confirm-dialog')
         this.compileButton?.addEventListener('click', this.handleCompileClick)
         this.newProjectButton?.addEventListener('click', this.handleNewProjectClick)
         this.fullShaderButton?.addEventListener('click', this.handleFullShaderClick)
+        this.previewPlayToggle?.addEventListener('click', this.handlePreviewPlayToggleClick)
+        this.previewResetTime?.addEventListener('click', this.handlePreviewResetTimeClick)
+        this.previewRecordToggle?.addEventListener('click', this.handlePreviewRecordToggleClick)
+        this.previewMuteToggle?.addEventListener('click', this.handlePreviewMuteToggleClick)
+        this.previewFullscreenToggle?.addEventListener('click', this.handlePreviewFullscreenToggleClick)
+        this.previewPane?.addEventListener('pointermove', this.handlePreviewPanePointerActivity)
+        this.previewPane?.addEventListener('pointerdown', this.handlePreviewPanePointerActivity)
+        this.playerBar?.addEventListener('mouseenter', this.handlePlayerBarMouseEnter)
+        this.playerBar?.addEventListener('mouseleave', this.handlePlayerBarMouseLeave)
         this.uniformSet?.addEventListener('uniformchange', this.handleUniformChange)
         this.channelTabs?.addEventListener('click', this.handleChannelTabClick)
         this.channelInputs?.addEventListener('click', this.handleChannelInputClick)
+        this.inputDebugEl?.addEventListener('click', this.handleInputDebugClick)
         this.inputPicker?.addEventListener('click', this.handleInputPickerClick)
         this.fullShaderViewer?.addEventListener('click', this.handleFullShaderViewerClick)
         this.textureUploadInput?.addEventListener('change', this.handleTextureUploadChange)
+        document.addEventListener('fullscreenchange', this.handleFullscreenChange)
         this.uniformSet?.setCheckedUniforms(this.selectedUniformNames)
+        this.renderPreviewControls()
+        this.renderPreviewStats(this.clock.getTimeMs(0))
         this.renderChannelControls()
     }
 
@@ -193,10 +273,14 @@ export class App extends HTMLElement {
         this.canvas = this.querySelector('#gpu-canvas')
         
         if (this.canvas) {
-            this.canvas.width = 1000
-            this.canvas.height = 1000
             this.renderer = await createWGSLRenderer(this.canvas)
             this.sampler = this.renderer.createSampler()
+            this.resetPlaybackClock(performance.now())
+            this.layoutCanvas()
+            if (this.previewStageViewport) {
+                this.resizeObserver = new ResizeObserver(() => this.layoutCanvas())
+                this.resizeObserver.observe(this.previewStageViewport)
+            }
             this.initInputListeners()
             this.recreateUniforms()
             this.reRender()
@@ -222,6 +306,77 @@ export class App extends HTMLElement {
 
     private readonly handleFullShaderClick = () => {
         this.openFullShaderViewer()
+    }
+
+    private readonly handlePreviewPlayToggleClick = () => {
+        this.clock.setPaused(!this.clock.isPaused(), performance.now())
+        this.frameStats.clearFps()
+        this.renderPreviewControls()
+        this.renderPreviewStats(this.clock.getTimeMs(performance.now()))
+    }
+
+    private readonly handlePreviewResetTimeClick = () => {
+        this.resetPlaybackClock(performance.now())
+        this.renderPreviewControls()
+        this.renderPreviewStats(this.clock.getTimeMs(performance.now()))
+    }
+
+    private readonly handlePreviewRecordToggleClick = () => {
+        if (this.mediaRecorder?.state === 'recording') {
+            this.stopRecording()
+        }
+        else {
+            this.startRecording()
+        }
+
+        this.renderPreviewControls()
+    }
+
+    private readonly handlePreviewMuteToggleClick = () => {
+        this.isMuted = !this.isMuted
+        this.renderPreviewControls()
+    }
+
+    private readonly handlePreviewFullscreenToggleClick = () => {
+        void this.toggleFullscreen()
+    }
+
+    private readonly handleFullscreenChange = () => {
+        this.clearHidePlayerBarTimer()
+        this.setFullscreenBarHidden(false)
+
+        if (this.isPreviewFullscreen()) {
+            this.scheduleHidePlayerBar()
+        }
+
+        this.renderPreviewControls()
+        this.layoutCanvas()
+    }
+
+    private readonly handlePreviewPanePointerActivity = () => {
+        if (!this.isPreviewFullscreen()) {
+            return
+        }
+
+        this.setFullscreenBarHidden(false)
+        this.scheduleHidePlayerBar()
+    }
+
+    private readonly handlePlayerBarMouseEnter = () => {
+        if (!this.isPreviewFullscreen()) {
+            return
+        }
+
+        this.clearHidePlayerBarTimer()
+        this.setFullscreenBarHidden(false)
+    }
+
+    private readonly handlePlayerBarMouseLeave = () => {
+        if (!this.isPreviewFullscreen()) {
+            return
+        }
+
+        this.scheduleHidePlayerBar()
     }
 
     private readonly handleFullShaderViewerClick = (event: Event) => {
@@ -344,6 +499,42 @@ export class App extends HTMLElement {
         }
     }
 
+    private readonly handleInputDebugClick = (event: Event) => {
+        const target = event.target as HTMLElement
+        const toggle = target.closest<HTMLElement>('[data-input-debug-toggle]')
+
+        if (toggle) {
+            this.inputDebugCollapsed = !this.inputDebugCollapsed
+            this.renderInputDebug()
+
+            return
+        }
+
+        const liveMetricsToggle = target.closest<HTMLButtonElement>('[data-live-metrics-toggle]')
+
+        if (liveMetricsToggle) {
+            this.liveMetricsEnabled = !this.liveMetricsEnabled
+            this.lastLiveMetricsRefreshMs = 0
+
+            if (!this.liveMetricsEnabled) {
+                this.passBindUpdateCostMs.clear()
+                this.lastFrameCpuSubmitMs = 0
+            }
+
+            this.renderInputDebug()
+            this.refreshLiveMetricsDom(performance.now(), true)
+
+            return
+        }
+
+        const card = target.closest<HTMLElement>('[data-input-debug-index]')
+        const index = Number(card?.dataset.inputDebugIndex)
+
+        if (Number.isInteger(index)) {
+            this.openInputPicker(index)
+        }
+    }
+
     private readonly handleTextureUploadChange = async(event: Event) => {
         const input = event.target as HTMLInputElement
         const file = input.files?.[0]
@@ -384,8 +575,13 @@ export class App extends HTMLElement {
             this.renderer.reset()
             this.errorMessage = null
             this.shaderBuildMeta.clear()
+            this.compiledChannelRequirements.clear()
             this.shaderDiagnostics.clear()
             this.passOrderIds = []
+            this.shadertoyUniforms.clear()
+            this.passBindUpdateCostMs.clear()
+            this.lastFrameCpuSubmitMs = 0
+            this.lastLiveMetricsRefreshMs = 0
             this.renderErrorMessage()
             this.renderEditorDiagnostics()
             this.recreateUniforms()
@@ -424,6 +620,7 @@ export class App extends HTMLElement {
                 this.shaderDiagnostics.clear()
                 this.renderErrorMessage()
                 this.renderEditorDiagnostics()
+                this.renderInputDebug()
                 this.startRenderLoop()
             }
             catch(e) {
@@ -466,6 +663,199 @@ export class App extends HTMLElement {
     private renderChannelControls() {
         this.renderChannelTabs()
         this.renderChannelInputs()
+        this.renderInputDebug()
+    }
+
+    private renderPreviewControls() {
+        const paused = this.clock.isPaused()
+        const isRecording = this.mediaRecorder?.state === 'recording'
+        const isFullscreen = this.isPreviewFullscreen()
+
+        if (this.previewPlayToggle) {
+            this.previewPlayToggle.textContent = paused ? '▶' : '⏸'
+            this.previewPlayToggle.classList.toggle('active', paused)
+            this.previewPlayToggle.setAttribute('aria-label', paused ? 'Play' : 'Pause')
+        }
+
+        if (this.previewRecordToggle) {
+            this.previewRecordToggle.classList.toggle('recording', isRecording)
+            this.previewRecordToggle.setAttribute('aria-label', isRecording ? 'Stop recording' : 'Start recording')
+            this.previewRecordToggle.textContent = isRecording ? '⏹' : '⏺'
+        }
+
+        if (this.previewMuteToggle) {
+            this.previewMuteToggle.classList.toggle('active', this.isMuted)
+            this.previewMuteToggle.textContent = this.isMuted ? '🔇' : '🔈'
+            this.previewMuteToggle.setAttribute('aria-label', this.isMuted ? 'Unmute' : 'Mute')
+        }
+
+        if (this.previewFullscreenToggle) {
+            this.previewFullscreenToggle.classList.toggle('active', isFullscreen)
+            this.previewFullscreenToggle.textContent = isFullscreen ? '⤡' : '⤢'
+            this.previewFullscreenToggle.setAttribute('aria-label', isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen')
+        }
+    }
+
+    private renderPreviewStats(timeMs: number) {
+        const resolution = `${this.canvas?.width ?? 0} x ${this.canvas?.height ?? 0}`
+        if (this.previewResolution) {
+            this.previewResolution.textContent = resolution
+        }
+        if (this.previewFps) {
+            this.previewFps.textContent = this.frameStats.getFps().toFixed(1)
+        }
+        if (this.previewTime) {
+            this.previewTime.textContent = `${(timeMs / 1000).toFixed(2)}s`
+        }
+    }
+
+    private resetPlaybackClock(nowMs: number) {
+        this.clock.reset(nowMs)
+        this.frameStats.reset()
+        this.frameCount = this.clock.getFrame()
+    }
+
+    private layoutCanvas() {
+        if (!this.canvas || !this.previewStageViewport) {
+            return
+        }
+
+        const rect = this.previewStageViewport.getBoundingClientRect()
+        const fullscreen = this.isPreviewFullscreen()
+        const aspect = 16 / 9
+        let width = rect.width
+        let height = rect.height
+
+        if (!fullscreen) {
+            height = width / aspect
+
+            if (height > rect.height) {
+                height = rect.height
+                width = height * aspect
+            }
+        }
+
+        width = Math.max(Math.floor(width), 1)
+        height = Math.max(Math.floor(height), 1)
+
+        this.canvas.style.width = `${width}px`
+        this.canvas.style.height = `${height}px`
+        const dpr = window.devicePixelRatio || 1
+        const pixelWidth = Math.max(Math.floor(width * dpr), 1)
+        const pixelHeight = Math.max(Math.floor(height * dpr), 1)
+        const sizeChanged = this.canvas.width !== pixelWidth || this.canvas.height !== pixelHeight
+
+        this.canvas.width = pixelWidth
+        this.canvas.height = pixelHeight
+        this.renderPreviewStats(this.clock.getTimeMs(performance.now()))
+
+        if (sizeChanged && this.renderer) {
+            void this.renderer.resize(pixelWidth, pixelHeight)
+        }
+    }
+
+    private isPreviewFullscreen() {
+        const element = document.fullscreenElement
+
+        return Boolean(element && this.previewPane && this.previewPane.contains(element))
+    }
+
+    private async toggleFullscreen() {
+        const target = this.previewPane
+
+        if (!target) {
+            return
+        }
+
+        if (document.fullscreenElement) {
+            await document.exitFullscreen()
+        }
+        else {
+            await target.requestFullscreen()
+        }
+    }
+
+    private clearHidePlayerBarTimer() {
+        if (this.hidePlayerBarTimer === null) {
+            return
+        }
+
+        window.clearTimeout(this.hidePlayerBarTimer)
+        this.hidePlayerBarTimer = null
+    }
+
+    private scheduleHidePlayerBar() {
+        this.clearHidePlayerBarTimer()
+        this.hidePlayerBarTimer = window.setTimeout(() => {
+            if (!this.isPreviewFullscreen()) {
+                return
+            }
+
+            this.setFullscreenBarHidden(true)
+        }, 1800)
+    }
+
+    private setFullscreenBarHidden(hidden: boolean) {
+        this.fullscreenBarHidden = hidden
+        this.playerBar?.classList.toggle('autohide', this.fullscreenBarHidden)
+    }
+
+    private startRecording() {
+        if (!this.canvas || typeof MediaRecorder === 'undefined' || this.mediaRecorder?.state === 'recording') {
+            return
+        }
+
+        const stream = this.canvas.captureStream(60)
+        const mimeType = this.getSupportedRecordingMimeType()
+        this.recordedChunks = []
+        this.mediaRecorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined)
+        this.mediaRecorder.addEventListener('dataavailable', event => {
+            if (event.data.size > 0) {
+                this.recordedChunks.push(event.data)
+            }
+        })
+        this.mediaRecorder.addEventListener('stop', () => {
+            this.downloadRecording()
+            this.renderPreviewControls()
+        })
+        this.mediaRecorder.start()
+    }
+
+    private stopRecording() {
+        if (this.mediaRecorder?.state === 'recording') {
+            this.mediaRecorder.stop()
+        }
+    }
+
+    private downloadRecording() {
+        if (this.recordedChunks.length === 0) {
+            return
+        }
+
+        const blob = new Blob(this.recordedChunks, { type: this.mediaRecorder?.mimeType || 'video/webm' })
+        const url = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = `wgslab-${new Date().toISOString()
+            .replaceAll(':', '-')}.webm`
+        anchor.click()
+        URL.revokeObjectURL(url)
+        this.recordedChunks = []
+        this.mediaRecorder = null
+    }
+
+    private getSupportedRecordingMimeType() {
+        if (typeof MediaRecorder === 'undefined') {
+            return null
+        }
+
+        const candidates = [
+            'video/webm;codecs=vp9',
+            'video/webm;codecs=vp8',
+            'video/webm',
+        ]
+
+        return candidates.find(mimeType => MediaRecorder.isTypeSupported(mimeType)) ?? null
     }
 
     private renderChannelTabs() {
@@ -549,33 +939,294 @@ export class App extends HTMLElement {
         this.channelInputs.replaceChildren(...slots)
     }
 
+    private renderInputDebug() {
+        if (!this.inputDebugEl) {
+            return
+        }
+
+        const channel = this.getActiveChannel()
+
+        if (!channel) {
+            this.inputDebugEl.classList.add('empty')
+            this.inputDebugEl.replaceChildren()
+
+            return
+        }
+
+        const requirements = this.compiledChannelRequirements.get(channel.id)
+        const header = document.createElement('button')
+        header.type = 'button'
+        header.className = 'input-debug-header'
+        header.dataset.inputDebugToggle = 'true'
+        const titleWrap = document.createElement('span')
+        titleWrap.className = 'input-debug-title-wrap'
+        const title = document.createElement('span')
+        title.className = 'input-debug-title'
+        title.textContent = `Input Debug · ${channel.name}`
+        const chip = document.createElement('span')
+        chip.className = 'input-debug-chip'
+        chip.textContent = requirements ? 'Compiled' : 'Not compiled'
+        titleWrap.append(title, chip)
+        const toggleIcon = document.createElement('span')
+        toggleIcon.className = `input-debug-toggle-icon${this.inputDebugCollapsed ? ' collapsed' : ''}`
+        toggleIcon.textContent = '▾'
+        header.append(titleWrap, toggleIcon)
+
+        const body = document.createElement('div')
+        body.className = `input-debug-body${this.inputDebugCollapsed ? ' collapsed' : ''}`
+        const subtitle = document.createElement('div')
+        subtitle.className = 'input-debug-subtitle'
+        subtitle.textContent = requirements
+            ? `Compiled snapshot · iChannelTime: ${requirements.usesIChannelTime ? 'on' : 'off'}, iChannelResolution: ${requirements.usesIChannelResolution ? 'on' : 'off'}`
+            : 'Not compiled yet. Click Compile to refresh runtime bindings.'
+
+        const grid = document.createElement('div')
+        grid.className = 'input-debug-grid'
+        const canvasWidth = this.canvas?.width ?? 0
+        const canvasHeight = this.canvas?.height ?? 0
+
+        for (let i = 0; i < 4; i++) {
+            const input = channel.inputs[i] ?? null
+            const card = document.createElement('div')
+            card.className = 'input-debug-card'
+            card.dataset.inputDebugIndex = String(i)
+            const heading = document.createElement('strong')
+            heading.textContent = `Binding ${i + 1} · Channel ${i}`
+            const source = document.createElement('span')
+            const size = document.createElement('span')
+            const resolution = this.getInputResolution(input, canvasWidth, canvasHeight)
+
+            if (!input) {
+                source.textContent = 'Source: empty'
+            }
+            else if (input.type === 'channel') {
+                const sourceChannel = this.channels.find(item => item.id === input.channelId)
+                source.textContent = `Source: ${sourceChannel?.name ?? input.channelId} (${input.timing})`
+            }
+            else {
+                const texture = this.getTextureSource(input.textureId)
+                source.textContent = `Source: ${texture?.name ?? input.textureId} (texture)`
+            }
+
+            size.textContent = `Resolution: ${resolution.width} x ${resolution.height}`
+            card.append(heading, source, size)
+            grid.append(card)
+        }
+
+        body.append(subtitle, grid)
+        body.append(this.createFrameGraphSection())
+        body.append(this.createLiveMetricsSection())
+        this.inputDebugEl.classList.remove('empty')
+        this.inputDebugEl.replaceChildren(header, body)
+        this.refreshLiveMetricsDom(performance.now(), true)
+    }
+
+    private createFrameGraphSection() {
+        const section = document.createElement('section')
+        section.className = 'input-debug-section'
+        const heading = document.createElement('div')
+        heading.className = 'input-debug-section-title'
+        heading.textContent = 'Frame Graph'
+        const content = document.createElement('div')
+        content.className = 'input-debug-section-content'
+
+        if (this.passOrderIds.length === 0) {
+            content.textContent = 'No compiled pass graph yet.'
+            section.append(heading, content)
+
+            return section
+        }
+
+        const flow = document.createElement('div')
+        flow.className = 'frame-graph-flow'
+        flow.textContent = this.passOrderIds.map(channelId => this.getChannelName(channelId)).join(' → ')
+        const list = document.createElement('div')
+        list.className = 'frame-graph-list'
+        const canvasWidth = this.canvas?.width ?? 0
+        const canvasHeight = this.canvas?.height ?? 0
+
+        this.passOrderIds.forEach(channelId => {
+            const channel = this.channels.find(item => item.id === channelId)
+
+            if (!channel) {
+                return
+            }
+
+            const row = document.createElement('div')
+            row.className = 'frame-pass-row'
+            const name = document.createElement('strong')
+            name.textContent = channel.name
+            const uniforms = this.compiledChannelRequirements.get(channel.id)
+            const tags = document.createElement('span')
+            tags.textContent = uniforms
+                ? `U:${uniforms.usesUniforms ? 'on' : 'off'} · t:${uniforms.usesIChannelTime ? 'on' : 'off'} · res:${uniforms.usesIChannelResolution ? 'on' : 'off'}`
+                : 'Not compiled'
+            const resolution = document.createElement('span')
+            resolution.textContent = `Output: ${canvasWidth} x ${canvasHeight}`
+            const inputs = document.createElement('span')
+            inputs.textContent = this.describeChannelInputs(channel, canvasWidth, canvasHeight)
+            row.append(name, tags, resolution, inputs)
+            list.append(row)
+        })
+
+        content.append(flow, list)
+        section.append(heading, content)
+
+        return section
+    }
+
+    private createLiveMetricsSection() {
+        const section = document.createElement('section')
+        section.className = 'input-debug-section'
+        section.dataset.liveMetricsRoot = 'true'
+        const headingRow = document.createElement('div')
+        headingRow.className = 'live-metrics-header'
+        const heading = document.createElement('div')
+        heading.className = 'input-debug-section-title'
+        heading.textContent = 'Live Metrics'
+        const toggle = document.createElement('button')
+        toggle.type = 'button'
+        toggle.className = `input-debug-chip input-debug-chip-button${this.liveMetricsEnabled ? ' active' : ''}`
+        toggle.dataset.liveMetricsToggle = 'true'
+        toggle.textContent = this.liveMetricsEnabled ? 'On' : 'Off'
+        headingRow.append(heading, toggle)
+        const content = document.createElement('div')
+        content.className = 'input-debug-section-content'
+        const summary = document.createElement('div')
+        summary.className = 'live-metrics-summary'
+        summary.dataset.liveMetricsSummary = 'true'
+
+        if (!this.liveMetricsEnabled) {
+            summary.textContent = 'Disabled. Enable to sample frame CPU submit and per-pass bind update costs.'
+            content.append(summary)
+            section.append(headingRow, content)
+
+            return section
+        }
+
+        content.append(summary)
+
+        const list = document.createElement('div')
+        list.className = 'live-metrics-list'
+        this.passOrderIds.forEach(channelId => {
+            const row = document.createElement('div')
+            row.className = 'live-metrics-row'
+            const passName = document.createElement('span')
+            passName.textContent = this.getChannelName(channelId)
+            const passMetric = document.createElement('span')
+            passMetric.dataset.livePassBindMs = channelId
+            passMetric.textContent = 'bind 0.000 ms'
+            row.append(passName, passMetric)
+            list.append(row)
+        })
+        content.append(list)
+        section.append(headingRow, content)
+
+        return section
+    }
+
+    private refreshLiveMetricsDom(nowMs: number, force = false) {
+        if (!this.inputDebugEl || this.inputDebugCollapsed || !this.liveMetricsEnabled) {
+            return
+        }
+
+        if (!force && nowMs - this.lastLiveMetricsRefreshMs < 250) {
+            return
+        }
+
+        const root = this.inputDebugEl.querySelector<HTMLElement>('[data-live-metrics-root]')
+
+        if (!root) {
+            return
+        }
+
+        const summary = root.querySelector<HTMLElement>('[data-live-metrics-summary]')
+
+        if (summary) {
+            const bindTotal = this.passOrderIds.reduce((total, channelId) => total + (this.passBindUpdateCostMs.get(channelId) ?? 0), 0)
+            summary.textContent = `Frame #${this.frameCount} · submit ${this.lastFrameCpuSubmitMs.toFixed(3)} ms · bind total ${bindTotal.toFixed(3)} ms`
+        }
+
+        this.passOrderIds.forEach(channelId => {
+            const cell = root.querySelector<HTMLElement>(`[data-live-pass-bind-ms="${channelId}"]`)
+
+            if (!cell) {
+                return
+            }
+
+            const bindMs = this.passBindUpdateCostMs.get(channelId) ?? 0
+            cell.textContent = `bind ${bindMs.toFixed(3)} ms`
+        })
+
+        this.lastLiveMetricsRefreshMs = nowMs
+    }
+
+    private describeChannelInputs(channel: ShaderChannel, canvasWidth: number, canvasHeight: number) {
+        const inputs = channel.inputs.slice(0, 4)
+            .map((input, index) => {
+                if (!input) {
+                    return `i${index}: empty`
+                }
+
+                if (input.type === 'channel') {
+                    const sourceName = this.getChannelName(input.channelId)
+                    const res = this.getInputResolution(input, canvasWidth, canvasHeight)
+
+                    return `i${index}: ${sourceName} (${input.timing}, ${res.width}x${res.height})`
+                }
+
+                const texture = this.getTextureSource(input.textureId)
+                const res = this.getInputResolution(input, canvasWidth, canvasHeight)
+
+                return `i${index}: ${texture?.name ?? input.textureId} (texture, ${res.width}x${res.height})`
+            })
+
+        return inputs.join(' · ')
+    }
+
+    private getChannelName(channelId: string) {
+        return this.channels.find(channel => channel.id === channelId)?.name ?? channelId
+    }
+
     private getShaderCode(channel: ShaderChannel) {
-        this.shaderCode = this.buildFullShaderCode(channel)
+        const requirements = this.getChannelShaderRequirements(channel)
+        this.compiledChannelRequirements.set(channel.id, requirements)
+        this.shaderCode = this.buildFullShaderCode(channel, requirements)
         this.shaderBuildMeta.set(channel.id, {
             channelId:       channel.id,
             channelName:     channel.name,
-            prefixLineCount: this.getInjectedLineCount(channel),
+            prefixLineCount: this.getInjectedLineCount(channel, requirements),
         })
 
         return this.shaderCode
     }
 
-    private buildFullShaderCode(channel: ShaderChannel) {
-        const uniformCode = this.channelUsesUniforms(channel) ? this.uniformCode : ''
+    private buildFullShaderCode(channel: ShaderChannel, requirements = this.getChannelShaderRequirements(channel)) {
+        const uniformCode = requirements.usesUniforms ? this.uniformCode : ''
+        const shadertoyChannelCode = [
+            requirements.usesIChannelTime ? SHADERTOY_CHANNEL_TIME_UNIFORM_CODE : '',
+            requirements.usesIChannelResolution ? SHADERTOY_CHANNEL_RESOLUTION_UNIFORM_CODE : '',
+        ].filter(Boolean).join('')
 
         return [
             SHADER_PREFIX,
             uniformCode,
+            shadertoyChannelCode,
             this.getChannelInputCode(channel),
             channel.code,
         ].filter(Boolean).join('\n')
     }
 
-    private getInjectedLineCount(channel: ShaderChannel) {
-        const uniformCode = this.channelUsesUniforms(channel) ? this.uniformCode : ''
+    private getInjectedLineCount(channel: ShaderChannel, requirements = this.getChannelShaderRequirements(channel)) {
+        const uniformCode = requirements.usesUniforms ? this.uniformCode : ''
+        const shadertoyChannelCode = [
+            requirements.usesIChannelTime ? SHADERTOY_CHANNEL_TIME_UNIFORM_CODE : '',
+            requirements.usesIChannelResolution ? SHADERTOY_CHANNEL_RESOLUTION_UNIFORM_CODE : '',
+        ].filter(Boolean).join('')
         const injectedCode = [
             SHADER_PREFIX,
             uniformCode,
+            shadertoyChannelCode,
             this.getChannelInputCode(channel),
         ].filter(Boolean).join('\n')
 
@@ -587,9 +1238,10 @@ export class App extends HTMLElement {
             return this.shaderResource
         }
 
+        const requirements = this.getCompiledChannelRequirements(channel)
         const resources: OptionalBindingResource[] = []
 
-        if (this.channelUsesUniforms(channel)) {
+        if (requirements.usesUniforms) {
             resources[0] = this.shaderResource[0]
         }
         else {
@@ -603,6 +1255,18 @@ export class App extends HTMLElement {
 
         if (channel.inputs.some(Boolean) && this.sampler) {
             resources[5] = this.sampler
+        }
+
+        if (requirements.usesIChannelTime || requirements.usesIChannelResolution) {
+            const uniforms = this.getShadertoyUniforms(channel.id)
+
+            if (requirements.usesIChannelTime) {
+                resources[6] = uniforms?.time.getBuffer()
+            }
+
+            if (requirements.usesIChannelResolution) {
+                resources[7] = uniforms?.resolution.getBuffer()
+            }
         }
 
         return resources as BindingResource[]
@@ -668,8 +1332,18 @@ export class App extends HTMLElement {
 `
     }
 
-    private channelUsesUniforms(channel: ShaderChannel) {
-        return /\buniforms\b/.test(this.stripWgslComments(channel.code))
+    private getCompiledChannelRequirements(channel: ShaderChannel) {
+        return this.compiledChannelRequirements.get(channel.id) ?? this.getChannelShaderRequirements(channel)
+    }
+
+    private getChannelShaderRequirements(channel: ShaderChannel): ChannelShaderRequirements {
+        const source = this.stripWgslComments(channel.code)
+
+        return {
+            usesUniforms:           /\buniforms\b/.test(source),
+            usesIChannelTime:       /\biChannelTime\b/.test(source),
+            usesIChannelResolution: /\biChannelResolution\b/.test(source),
+        }
     }
 
     private stripWgslComments(code: string) {
@@ -766,6 +1440,13 @@ export class App extends HTMLElement {
         this.uploadedTextures = []
         this.loadedTextures.clear()
         this.destroyHistoryTextures()
+        this.shadertoyUniforms.clear()
+        this.passBindUpdateCostMs.clear()
+        this.lastFrameCpuSubmitMs = 0
+        this.lastLiveMetricsRefreshMs = 0
+        this.liveMetricsEnabled = false
+        this.resetPlaybackClock(performance.now())
+        this.clock.setPaused(false, performance.now())
         this.shaderBuildMeta.clear()
         this.shaderDiagnostics.clear()
         this.errorMessage = null
@@ -773,6 +1454,8 @@ export class App extends HTMLElement {
         this.activeInputPickerTab = 'channels'
         this.closeInputPicker()
         this.renderErrorMessage()
+        this.renderPreviewControls()
+        this.renderPreviewStats(this.clock.getTimeMs(performance.now()))
         this.editor?.setValue(this.getActiveChannel()?.code ?? '')
         this.uniformSet?.setCheckedUniforms(this.selectedUniformNames)
         this.renderChannelControls()
@@ -898,7 +1581,7 @@ export class App extends HTMLElement {
                 kind:   selectedInput?.type === 'channel' && selectedInput.channelId === channel.id
                     ? selectedInput.timing === 'previous' ? 'Render texture / Prev frame' : 'Render texture / Current'
                     : 'Render texture',
-                name:   channel.name,
+                name: channel.name,
             })
             button.dataset.sourceChannelId = channel.id
 
@@ -928,6 +1611,7 @@ export class App extends HTMLElement {
 
         input.timing = this.editingInputTiming
         this.renderChannelInputs()
+        this.renderInputDebug()
         this.persistProjectState()
     }
 
@@ -982,6 +1666,7 @@ export class App extends HTMLElement {
             ? { type: 'channel', channelId, timing: this.editingInputTiming }
             : null
         this.renderChannelInputs()
+        this.renderInputDebug()
         this.closeInputPicker()
         this.persistProjectState()
     }
@@ -999,6 +1684,7 @@ export class App extends HTMLElement {
 
         activeChannel.inputs[this.editingInputIndex] = { type: 'texture', textureId }
         this.renderChannelInputs()
+        this.renderInputDebug()
         this.closeInputPicker()
         this.persistProjectState()
     }
@@ -1027,15 +1713,30 @@ export class App extends HTMLElement {
                 return
             }
 
-            this.updatePassBindGroups()
+            const frameState = this.clock.nextFrame(t)
 
-            if (this.unifroms) {
-                this.applyUniformValues(t)
+            if (frameState.rendered) {
+                this.updatePassBindGroups()
+
+                if (this.unifroms) {
+                    this.applyUniformValues(frameState.timeMs, frameState.deltaMs)
+                }
+                this.applyShadertoyUniformValues(frameState.timeMs)
+
+                const submitStart = performance.now()
+                this.renderer.renderFrame()
+                this.lastFrameCpuSubmitMs = performance.now() - submitStart
+                this.copyPassOutputsToHistory()
+                this.frameCount = frameState.frame
+                this.frameStats.recordFrame(frameState.deltaMs)
+            }
+            else {
+                this.frameCount = this.clock.getFrame()
+                this.frameStats.clearFps()
             }
 
-            this.renderer.renderFrame()
-            this.copyPassOutputsToHistory()
-            this.frameCount++
+            this.renderPreviewStats(frameState.timeMs)
+            this.refreshLiveMetricsDom(performance.now())
             this.animationFrameId = requestAnimationFrame(render)
         }
 
@@ -1060,6 +1761,7 @@ export class App extends HTMLElement {
             await device.queue.onSubmittedWorkDone()
         }
         catch {
+
             // Ignore queue failures and continue reset flow.
         }
     }
@@ -1079,6 +1781,7 @@ export class App extends HTMLElement {
         })
 
         await Promise.all([...textureIds].map(textureId => this.loadTexture(textureId)))
+        this.renderInputDebug()
     }
 
     private async loadTexture(textureId: string) {
@@ -1119,8 +1822,109 @@ export class App extends HTMLElement {
                 return
             }
 
+            if (!this.liveMetricsEnabled) {
+                pass.passResources = this.getChannelResources(channel)
+
+                return
+            }
+
+            const start = performance.now()
             pass.passResources = this.getChannelResources(channel)
+            this.passBindUpdateCostMs.set(channelId, performance.now() - start)
         })
+    }
+
+    private getShadertoyUniforms(channelId: string) {
+        if (!this.renderer) {
+            return null
+        }
+
+        const existing = this.shadertoyUniforms.get(channelId)
+
+        if (existing) {
+            return existing
+        }
+
+        const uniforms: ShadertoyChannelUniforms = {
+            time:       this.renderer.createUniforms(4),
+            resolution: this.renderer.createUniforms(16),
+        }
+        this.shadertoyUniforms.set(channelId, uniforms)
+
+        return uniforms
+    }
+
+    private applyShadertoyUniformValues(t: number) {
+        const time = t / 1000
+        const canvasWidth = this.canvas?.width ?? 0
+        const canvasHeight = this.canvas?.height ?? 0
+
+        this.channels.forEach(channel => {
+            const requirements = this.getCompiledChannelRequirements(channel)
+
+            if (!requirements.usesIChannelTime && !requirements.usesIChannelResolution) {
+                return
+            }
+
+            const uniforms = this.getShadertoyUniforms(channel.id)
+
+            if (!uniforms) {
+                return
+            }
+
+            for (let i = 0; i < 4; i++) {
+                const input = channel.inputs[i]
+                const hasInput = Number(Boolean(input))
+                const timeOffset = i
+                const resolutionOffset = 4 + i * 4
+                const resolution = this.getInputResolution(input, canvasWidth, canvasHeight)
+
+                if (requirements.usesIChannelTime) {
+                    uniforms.time.values[timeOffset] = input?.type === 'channel' ? time : 0
+                }
+
+                if (requirements.usesIChannelResolution) {
+                    uniforms.resolution.values[resolutionOffset] = resolution.width
+                    uniforms.resolution.values[resolutionOffset + 1] = resolution.height
+                    uniforms.resolution.values[resolutionOffset + 2] = hasInput
+                    uniforms.resolution.values[resolutionOffset + 3] = 0
+                }
+            }
+
+            if (requirements.usesIChannelTime) {
+                uniforms.time.apply()
+            }
+
+            if (requirements.usesIChannelResolution) {
+                uniforms.resolution.apply()
+            }
+        })
+    }
+
+    private getInputResolution(input: ShaderChannelInputSlot, canvasWidth: number, canvasHeight: number) {
+        if (!input) {
+            return { width: 0, height: 0 }
+        }
+
+        if (input.type === 'channel') {
+            return { width: canvasWidth, height: canvasHeight }
+        }
+
+        const loadedTexture = this.loadedTextures.get(input.textureId)
+
+        if (loadedTexture?.source.width && loadedTexture.source.height) {
+            return {
+                width:  loadedTexture.source.width,
+                height: loadedTexture.source.height,
+            }
+        }
+
+        const source = this.getTextureSource(input.textureId)
+
+        return {
+            width:  source && 'width' in source && typeof source.width === 'number' ? source.width : 0,
+            height: source && 'height' in source && typeof source.height === 'number' ? source.height : 0,
+        }
     }
 
     private copyPassOutputsToHistory() {
@@ -1245,9 +2049,7 @@ export class App extends HTMLElement {
         }
 
         const device = this.renderer.getDevice()
-        const module = device.createShaderModule({
-            code: HISTORY_BLIT_SHADER,
-        })
+        const module = device.createShaderModule({ code: HISTORY_BLIT_SHADER })
 
         this.historyBlitPipeline = device.createRenderPipeline({
             layout: 'auto',
@@ -1258,11 +2060,9 @@ export class App extends HTMLElement {
             fragment: {
                 module,
                 entryPoint: 'fs_main',
-                targets: [{ format }],
+                targets:    [{ format }],
             },
-            primitive: {
-                topology: 'triangle-list',
-            },
+            primitive: { topology: 'triangle-list' },
         })
 
         return this.historyBlitPipeline
@@ -1545,13 +2345,13 @@ export class App extends HTMLElement {
             | Number(event.metaKey) << 3
     }
 
-    private applyUniformValues(t: number) {
+    private applyUniformValues(t: number, deltaMs: number) {
         if (!this.unifroms) {
             return
         }
 
         this.setUniformValue('time', [t / 1000])
-        this.setUniformValue('frame', [this.frameCount])
+        this.setUniformValue('frame', [deltaMs / 1000])
         this.setUniformValue('resolution', [this.canvas?.width ?? 0, this.canvas?.height ?? 0])
         this.setUniformValue('mouse', [this.mouse.x, this.mouse.y, this.mouse.down])
         this.setUniformValue('keyboard', [

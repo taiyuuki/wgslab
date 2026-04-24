@@ -38,7 +38,7 @@ export const BUILTIN_UNIFORMS = {
         type:  'f32',
     },
     frame: {
-        label: 'Frame',
+        label: 'Frame Delta',
         type:  'f32',
     },
     resolution: {
