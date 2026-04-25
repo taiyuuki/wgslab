@@ -3,6 +3,9 @@
         <span>WGSLab</span>
         <div class="header-actions">
             <button id="new-project-button" type="button">New Project</button>
+            <button id="import-project-button" type="button">Import</button>
+            <button id="export-project-button" type="button">Export</button>
+            <button id="share-project-button" type="button">Share</button>
             <button id="full-shader-button" type="button">Full WGSL</button>
             <button id="compile-button" type="button">Compile</button>
         </div>
@@ -95,5 +98,6 @@
             <pre id="full-shader-code"></pre>
         </section>
     </div>
+    <input class="hidden" id="project-import-input" type="file" accept=".json,application/json">
     <confirm-dialog id="confirm-dialog"></confirm-dialog>
 </div>

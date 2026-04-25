@@ -1,5 +1,6 @@
 import type { BindingResource, Uniforms, WGSLRenderer } from 'wgsl-renderer'
 import { createWGSLRenderer } from 'wgsl-renderer'
+import { compressToEncodedURIComponent, decompressFromEncodedURIComponent } from 'lz-string'
 import app_template from './app.html?raw'
 import app_css from './app.css?inline'
 import { monaco } from './editor/editor-env'
@@ -8,14 +9,14 @@ import type { ConfirmDialog } from './components/confirm-dialog/confirm-dialog'
 import './components/confirm-dialog/confirm-dialog'
 import type { UniformSet } from './components/uniforms/uniform'
 import './components/uniforms/uniform'
-import { BUILTIN_TEXTURES, DEFAULT_NEW_CHANNEL_SHADER, DEFAULT_UNIFORM_CODE, DEFAULT_UNIFORM_LAYOUT, DEFAULT_UNIFORM_NAMES, SHADER_PREFIX } from './app/constants'
+import { BUILTIN_TEXTURES, DEFAULT_NEW_CHANNEL_SHADER, DEFAULT_UNIFORM_CODE, DEFAULT_UNIFORM_LAYOUT, DEFAULT_UNIFORM_NAMES, PROJECT_SCHEMA_VERSION, SHADER_PREFIX } from './app/constants'
 import { buildChannelSchedule } from './app/channel-graph'
 import { PlaybackClock } from './app/controllers/clock'
 import { RenderLoopController } from './app/controllers/render-loop'
 import { FrameStatsTracker } from './app/controllers/stats'
-import { clearProjectState as clearSavedProjectState, loadProjectState as loadSavedProjectState, persistProjectState as persistSavedProjectState } from './app/project-state'
+import { clearProjectState as clearSavedProjectState, loadProjectState as loadSavedProjectState, parseProjectState, persistProjectState as persistSavedProjectState } from './app/project-state'
 import { isShaderCompilationError, mapCompilationMessages, parseShaderDiagnostics } from './app/shader-diagnostics'
-import type { ChannelInputTiming, ChannelShaderRequirements, InputPickerTab, LoadedTexture, OptionalBindingResource, ShaderBuildMeta, ShaderChannel, ShaderChannelInputSlot, ShaderDiagnostic, TextureSource } from './app/types'
+import type { ChannelInputTiming, ChannelShaderRequirements, InputPickerTab, LoadedTexture, OptionalBindingResource, ProjectStateV1, ShaderBuildMeta, ShaderChannel, ShaderChannelInputSlot, ShaderDiagnostic, TextureSource } from './app/types'
 import { renderChannelInputs as renderChannelInputsView, renderChannelTabs as renderChannelTabsView } from './app/views/channel-controls'
 import { refreshLiveMetricsDom as refreshLiveMetricsDomView, renderInputDebugPanel } from './app/views/input-debug'
 import { applyInputPickerTiming, renderInputPicker as renderInputPickerView } from './app/views/input-picker'
@@ -71,12 +72,17 @@ fn fs_main(in: VSOut) -> @location(0) vec4<f32> {
 }`
 const SHADERTOY_CHANNEL_TIME_UNIFORM_CODE = '@group(0) @binding(6) var<uniform> iChannelTime: vec4f;\n'
 const SHADERTOY_CHANNEL_RESOLUTION_UNIFORM_CODE = '@group(0) @binding(7) var<uniform> iChannelResolution: array<vec4f, 4>;\n'
+const SHARE_LINK_MAX_LENGTH = 7000
 
 export class App extends HTMLElement {
     private editor:                  monaco.editor.IStandaloneCodeEditor | null = null
     private canvas:                  HTMLCanvasElement | null = null
     private compileButton:           HTMLButtonElement | null = null
     private newProjectButton:        HTMLButtonElement | null = null
+    private importProjectButton:     HTMLButtonElement | null = null
+    private exportProjectButton:     HTMLButtonElement | null = null
+    private shareProjectButton:      HTMLButtonElement | null = null
+    private projectImportInput:      HTMLInputElement | null = null
     private fullShaderButton:        HTMLButtonElement | null = null
     private uniformSet:              UniformSet | null = null
     private channelTabs:             HTMLElement | null = null
@@ -174,6 +180,9 @@ export class App extends HTMLElement {
         const device = this.renderer?.getDevice()
         this.compileButton?.removeEventListener('click', this.handleCompileClick)
         this.newProjectButton?.removeEventListener('click', this.handleNewProjectClick)
+        this.importProjectButton?.removeEventListener('click', this.handleImportProjectClick)
+        this.exportProjectButton?.removeEventListener('click', this.handleExportProjectClick)
+        this.shareProjectButton?.removeEventListener('click', this.handleShareProjectClick)
         this.fullShaderButton?.removeEventListener('click', this.handleFullShaderClick)
         this.previewPlayToggle?.removeEventListener('click', this.handlePreviewPlayToggleClick)
         this.previewResetTime?.removeEventListener('click', this.handlePreviewResetTimeClick)
@@ -191,6 +200,7 @@ export class App extends HTMLElement {
         this.inputPicker?.removeEventListener('click', this.handleInputPickerClick)
         this.fullShaderViewer?.removeEventListener('click', this.handleFullShaderViewerClick)
         this.textureUploadInput?.removeEventListener('change', this.handleTextureUploadChange)
+        this.projectImportInput?.removeEventListener('change', this.handleProjectImportChange)
         this.canvas?.removeEventListener('pointermove', this.handlePointerMove)
         this.canvas?.removeEventListener('pointerdown', this.handlePointerDown)
         window.removeEventListener('pointerup', this.handlePointerUp)
@@ -232,6 +242,10 @@ export class App extends HTMLElement {
     private initControls() {
         this.compileButton = this.querySelector('#compile-button')
         this.newProjectButton = this.querySelector('#new-project-button')
+        this.importProjectButton = this.querySelector('#import-project-button')
+        this.exportProjectButton = this.querySelector('#export-project-button')
+        this.shareProjectButton = this.querySelector('#share-project-button')
+        this.projectImportInput = this.querySelector('#project-import-input')
         this.fullShaderButton = this.querySelector('#full-shader-button')
         this.uniformSet = this.querySelector<UniformSet>('uniform-set')
         this.channelTabs = this.querySelector('#channel-tabs')
@@ -261,6 +275,9 @@ export class App extends HTMLElement {
         this.confirmDialog = this.querySelector('#confirm-dialog')
         this.compileButton?.addEventListener('click', this.handleCompileClick)
         this.newProjectButton?.addEventListener('click', this.handleNewProjectClick)
+        this.importProjectButton?.addEventListener('click', this.handleImportProjectClick)
+        this.exportProjectButton?.addEventListener('click', this.handleExportProjectClick)
+        this.shareProjectButton?.addEventListener('click', this.handleShareProjectClick)
         this.fullShaderButton?.addEventListener('click', this.handleFullShaderClick)
         this.previewPlayToggle?.addEventListener('click', this.handlePreviewPlayToggleClick)
         this.previewResetTime?.addEventListener('click', this.handlePreviewResetTimeClick)
@@ -278,6 +295,7 @@ export class App extends HTMLElement {
         this.inputPicker?.addEventListener('click', this.handleInputPickerClick)
         this.fullShaderViewer?.addEventListener('click', this.handleFullShaderViewerClick)
         this.textureUploadInput?.addEventListener('change', this.handleTextureUploadChange)
+        this.projectImportInput?.addEventListener('change', this.handleProjectImportChange)
         document.addEventListener('fullscreenchange', this.handleFullscreenChange)
         this.uniformSet?.setCheckedUniforms(this.selectedUniformNames)
         this.renderPreviewControls()
@@ -320,8 +338,57 @@ export class App extends HTMLElement {
         void this.confirmResetProject()
     }
 
+    private readonly handleImportProjectClick = () => {
+        this.projectImportInput?.click()
+    }
+
+    private readonly handleExportProjectClick = () => {
+        this.exportProject()
+    }
+
+    private readonly handleShareProjectClick = () => {
+        void this.shareProject()
+    }
+
     private readonly handleFullShaderClick = () => {
         this.openFullShaderViewer()
+    }
+
+    private readonly handleProjectImportChange = async(event: Event) => {
+        const input = event.target as HTMLInputElement
+        const file = input.files?.[0]
+
+        input.value = ''
+
+        if (!file) {
+            return
+        }
+
+        const confirmed = await this.confirmDialog?.confirm({
+            title:       'Import project?',
+            message:     'This will replace your current project, including channels, textures, and uniforms.',
+            confirmText: 'Import',
+            cancelText:  'Cancel',
+        })
+
+        if (!confirmed) {
+            return
+        }
+
+        try {
+            const text = await file.text()
+            const parsed = parseProjectState(JSON.parse(text))
+
+            if (!parsed) {
+                throw new Error('Invalid project file.')
+            }
+
+            this.applyProjectState(parsed)
+        }
+        catch(err) {
+            this.errorMessage = err instanceof Error ? err.message : String(err)
+            this.renderErrorMessage()
+        }
     }
 
     private readonly handlePreviewPlayToggleClick = () => {
@@ -490,6 +557,16 @@ export class App extends HTMLElement {
 
         if (target.closest('[data-upload-texture]')) {
             this.textureUploadInput?.click()
+
+            return
+        }
+
+        const deleteTextureButton = target.closest<HTMLElement>('[data-delete-uploaded-texture-id]')
+
+        if (deleteTextureButton?.dataset.deleteUploadedTextureId) {
+            event.preventDefault()
+            event.stopPropagation()
+            void this.deleteUploadedTexture(deleteTextureButton.dataset.deleteUploadedTextureId)
 
             return
         }
@@ -1174,35 +1251,19 @@ export class App extends HTMLElement {
     }
 
     private resetProject() {
-        this.channels = createDefaultChannels()
-        this.activeChannelId = 'image'
-        this.selectedUniformNames = [...DEFAULT_UNIFORM_NAMES]
-        this.applyUniformNames(this.selectedUniformNames)
-        this.uploadedTextures = []
-        this.loadedTextures.clear()
-        this.destroyHistoryTextures()
-        this.shadertoyUniforms.clear()
-        this.passBindUpdateCostMs.clear()
-        this.lastFrameCpuSubmitMs = 0
-        this.lastLiveMetricsRefreshMs = 0
-        this.liveMetricsEnabled = false
-        this.resetPlaybackClock(performance.now())
-        this.clock.setPaused(false, performance.now())
-        this.shaderBuildMeta.clear()
-        this.shaderDiagnostics.clear()
-        this.errorMessage = null
-        this.editingInputIndex = null
-        this.activeInputPickerTab = 'channels'
-        this.closeInputPicker()
-        this.renderErrorMessage()
-        this.renderPreviewControls()
-        this.renderPreviewStats(this.clock.getTimeMs(performance.now()))
-        this.editor?.setValue(this.getActiveChannel()?.code ?? '')
-        this.uniformSet?.setCheckedUniforms(this.selectedUniformNames)
-        this.renderChannelControls()
-        this.renderEditorDiagnostics()
+        this.applyProjectState({
+            version:         PROJECT_SCHEMA_VERSION,
+            activeChannelId: 'image',
+            uniforms:        [...DEFAULT_UNIFORM_NAMES],
+            channels:        [{
+                id:     'image',
+                name:   'Image',
+                code:   DEFAULT_NEW_CHANNEL_SHADER,
+                inputs: [],
+            }],
+            textures:        [],
+        })
         clearSavedProjectState()
-        this.reRender()
     }
 
     private confirmDeleteChannel(channelName: string, referenceCount: number) {
@@ -1269,6 +1330,7 @@ export class App extends HTMLElement {
             textures:             this.getTextureSources(),
             getTextureKind:       texture => this.getTextureKind(texture),
         })
+        this.attachUploadedTextureDeleteControls()
     }
 
     private applyEditingInputTiming() {
@@ -1352,6 +1414,71 @@ export class App extends HTMLElement {
         const size = texture.width && texture.height ? ` ${texture.width}x${texture.height}` : ''
 
         return `${texture.id.startsWith('builtin:') ? 'Built-in texture' : 'Uploaded texture'}${size}`
+    }
+
+    private attachUploadedTextureDeleteControls() {
+        if (!this.inputPickerOptions || this.activeInputPickerTab !== 'textures') {
+            return
+        }
+
+        this.inputPickerOptions.querySelectorAll<HTMLElement>('[data-source-texture-id]').forEach(card => {
+            const textureId = card.dataset.sourceTextureId
+
+            if (!textureId?.startsWith('upload:')) {
+                return
+            }
+
+            if (card.querySelector('[data-delete-uploaded-texture-id]')) {
+                return
+            }
+
+            const deleteControl = document.createElement('span')
+            deleteControl.dataset.deleteUploadedTextureId = textureId
+            deleteControl.className = 'input-source-delete-action'
+            deleteControl.textContent = 'Delete'
+            deleteControl.title = 'Delete uploaded texture'
+            deleteControl.style.cursor = 'pointer'
+            deleteControl.style.marginTop = '0.4rem'
+            deleteControl.style.alignSelf = 'flex-end'
+            deleteControl.style.textDecoration = 'underline'
+            deleteControl.style.fontSize = '0.75rem'
+            card.append(deleteControl)
+        })
+    }
+
+    private async deleteUploadedTexture(textureId: string) {
+        if (!textureId.startsWith('upload:')) {
+            return
+        }
+
+        const texture = this.uploadedTextures.find(item => item.id === textureId)
+
+        if (!texture) {
+            return
+        }
+
+        const confirmed = await (this.confirmDialog?.confirm({
+            title:       `Delete ${texture.name}?`,
+            message:     'This uploaded texture will be removed from the project. Any input slots using it will be cleared.',
+            confirmText: 'Delete',
+            cancelText:  'Cancel',
+        }) ?? Promise.resolve(false))
+
+        if (!confirmed) {
+            return
+        }
+
+        this.uploadedTextures = this.uploadedTextures.filter(item => item.id !== textureId)
+        this.loadedTextures.delete(textureId)
+        this.channels = this.channels.map(channel => ({
+            ...channel,
+            inputs: channel.inputs.map(input => input?.type === 'texture' && input.textureId === textureId ? null : input),
+        }))
+
+        this.renderChannelInputs()
+        this.renderInputDebug()
+        this.renderInputPicker()
+        this.persistProjectState()
     }
 
     private startRenderLoop() {
@@ -1748,28 +1875,170 @@ export class App extends HTMLElement {
         })
     }
 
-    private loadProjectState() {
-        const state = loadSavedProjectState()
+    private exportProject() {
+        const state = this.createProjectState()
+        const json = JSON.stringify(state, null, 2)
+        const blob = new Blob([json], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        const anchor = document.createElement('a')
+        anchor.href = url
+        anchor.download = `wgslab-project-${new Date().toISOString()
+            .replaceAll(':', '-')}.json`
+        anchor.click()
+        URL.revokeObjectURL(url)
+    }
 
-        if (!state) {
-            return
+    private async shareProject() {
+        try {
+            const state = this.createProjectState()
+            const payload = compressToEncodedURIComponent(JSON.stringify(state))
+
+            if (!payload) {
+                throw new Error('Failed to compress project for share link.')
+            }
+
+            const encodedPayload = encodeURIComponent(`lz:${payload}`)
+            const url = `${window.location.origin}${window.location.pathname}${window.location.search}#project=${encodedPayload}`
+
+            if (url.length > SHARE_LINK_MAX_LENGTH) {
+                await this.handleShareLinkTooLong(url.length)
+
+                return
+            }
+
+            await this.copyText(url)
         }
+        catch(err) {
+            this.errorMessage = err instanceof Error ? err.message : String(err)
+            this.renderErrorMessage()
+        }
+    }
 
+    private async handleShareLinkTooLong(actualLength: number) {
+        const message = `Share link is too long (${actualLength} chars), which may fail in browsers or chat tools. Export a project JSON file instead?`
+        const confirmed = await (this.confirmDialog?.confirm({
+            title:       'Share Link Too Long',
+            message,
+            confirmText: 'Export File',
+            cancelText:  'Cancel',
+        }) ?? Promise.resolve(true))
+
+        if (confirmed) {
+            this.exportProject()
+        }
+    }
+
+    private createProjectState() {
+        this.saveActiveChannelCode()
+
+        return createProjectStateSnapshot({
+            activeChannelId:      this.activeChannelId,
+            selectedUniformNames: this.selectedUniformNames,
+            uploadedTextures:     this.uploadedTextures,
+            channels:             this.channels,
+        })
+    }
+
+    private applyProjectState(state: ProjectStateV1) {
         const snapshot = createLoadedProjectStateSnapshot(state)
         this.channels = snapshot.channels
         this.activeChannelId = snapshot.activeChannelId
         this.uploadedTextures = snapshot.uploadedTextures
         this.applyUniformNames(snapshot.uniforms)
+        this.loadedTextures.clear()
+        this.destroyHistoryTextures()
+        this.shadertoyUniforms.clear()
+        this.passBindUpdateCostMs.clear()
+        this.lastFrameCpuSubmitMs = 0
+        this.lastLiveMetricsRefreshMs = 0
+        this.liveMetricsEnabled = false
+        this.resetPlaybackClock(performance.now())
+        this.clock.setPaused(false, performance.now())
+        this.shaderBuildMeta.clear()
+        this.shaderDiagnostics.clear()
+        this.errorMessage = null
+        this.editingInputIndex = null
+        this.activeInputPickerTab = 'channels'
+        this.closeInputPicker()
+        this.renderErrorMessage()
+        this.renderPreviewControls()
+        this.renderPreviewStats(this.clock.getTimeMs(performance.now()))
+        this.editor?.setValue(this.getActiveChannel()?.code ?? '')
+        this.uniformSet?.setCheckedUniforms(this.selectedUniformNames)
+        this.renderChannelControls()
+        this.renderEditorDiagnostics()
+        this.persistProjectState()
+        void this.reRender()
+    }
+
+    private loadSharedProjectState() {
+        try {
+            const params = new URLSearchParams(window.location.hash.slice(1))
+            const payload = params.get('project')
+
+            if (!payload) {
+                return null
+            }
+
+            const text = payload.startsWith('lz:')
+                ? decompressFromEncodedURIComponent(payload.slice(3))
+                : decompressFromEncodedURIComponent(payload) ?? this.decodeBase64Url(payload)
+
+            if (!text) {
+                return null
+            }
+
+            return parseProjectState(JSON.parse(text))
+        }
+        catch {
+            return null
+        }
+    }
+
+    private decodeBase64Url(value: string) {
+        const normalized = value
+            .replaceAll('-', '+')
+            .replaceAll('_', '/')
+        const padding = normalized.length % 4 === 0 ? '' : '='.repeat(4 - normalized.length % 4)
+        const binary = atob(normalized + padding)
+        const bytes = Uint8Array.from(binary, ch => ch.charCodeAt(0))
+
+        return new TextDecoder().decode(bytes)
+    }
+
+    private async copyText(text: string) {
+        if (navigator.clipboard && window.isSecureContext) {
+            await navigator.clipboard.writeText(text)
+
+            return
+        }
+
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.append(textarea)
+        textarea.select()
+        const success = document.execCommand('copy')
+        textarea.remove()
+
+        if (!success) {
+            throw new Error('Failed to copy share link to clipboard.')
+        }
+    }
+
+    private loadProjectState() {
+        const state = this.loadSharedProjectState() ?? loadSavedProjectState()
+
+        if (!state) {
+            return
+        }
+
+        this.applyProjectState(state)
     }
 
     private persistProjectState() {
-        this.saveActiveChannelCode()
-        persistSavedProjectState(createProjectStateSnapshot({
-            activeChannelId:      this.activeChannelId,
-            selectedUniformNames: this.selectedUniformNames,
-            uploadedTextures:     this.uploadedTextures,
-            channels:             this.channels,
-        }))
+        persistSavedProjectState(this.createProjectState())
     }
 
     private applyUniformNames(names: BuiltinUniformName[]) {

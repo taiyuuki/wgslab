@@ -36,7 +36,10 @@ header {
 
 #compile-button,
 #new-project-button,
-#full-shader-button {
+#full-shader-button,
+#import-project-button,
+#export-project-button,
+#share-project-button {
     border: 1px solid #3f8cff;
     border-radius: 4px;
     background: #0e639c;
@@ -49,7 +52,10 @@ header {
 }
 
 #new-project-button,
-#full-shader-button {
+#full-shader-button,
+#import-project-button,
+#export-project-button,
+#share-project-button {
     border-color: #4a4a4a;
     background: #242424;
     color: #d8d8d8;
@@ -60,7 +66,10 @@ header {
 }
 
 #new-project-button:hover,
-#full-shader-button:hover {
+#full-shader-button:hover,
+#import-project-button:hover,
+#export-project-button:hover,
+#share-project-button:hover {
     background: #303030;
     color: #fff;
 }
@@ -70,7 +79,10 @@ header {
 }
 
 #new-project-button:active,
-#full-shader-button:active {
+#full-shader-button:active,
+#import-project-button:active,
+#export-project-button:active,
+#share-project-button:active {
     background: #1a1a1a;
 }
 

@@ -19,6 +19,10 @@ export function loadProjectState(): ProjectStateV1 | null {
     }
 }
 
+export function parseProjectState(value: unknown): ProjectStateV1 | null {
+    return normalizeProjectState(value)
+}
+
 export function persistProjectState(state: ProjectStateV1) {
     try {
         localStorage.setItem(PROJECT_STORAGE_KEY, JSON.stringify(state))

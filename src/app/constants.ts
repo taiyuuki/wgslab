@@ -56,9 +56,8 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
 export const DEFAULT_NEW_CHANNEL_SHADER = `
 @fragment
 fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
-    let grid = step(0.48, abs(fract(uv.x * 12.0) - 0.5)) * step(0.48, abs(fract(uv.y * 12.0) - 0.5));
-    let color = mix(vec3f(0.08, 0.1, 0.12), vec3f(0.2, 0.45, 0.75), grid);
+    let color = vec3<f32>(0.5 + 0.5 * cos(uniforms.time + uv.xyx + vec3<f32>(0.0, 2.0, 4.0)));
 
-    return vec4f(color, 1.0);
+    return vec4<f32>(color, 1.0);
 }
 `

@@ -12,9 +12,11 @@ export function mapCompilationMessages(error: ShaderCompilationError, shaderBuil
     return error.messages.map(message => {
         const compiledLine = message.lineNum
         const compiledColumn = message.linePos
-        const userLine = meta && compiledLine > meta.prefixLineCount
+        const normalizedMessage = message.message.trim()
+        const userLineBase = meta && compiledLine > meta.prefixLineCount
             ? compiledLine - meta.prefixLineCount
             : null
+        const userLine = mapUserLine(userLineBase, compiledColumn, normalizedMessage)
 
         return {
             channelId,
@@ -24,7 +26,7 @@ export function mapCompilationMessages(error: ShaderCompilationError, shaderBuil
             userLine,
             userColumn:      compiledColumn,
             severity:        getMarkerSeverity(message.type),
-            message:         message.message.trim(),
+            message:         normalizedMessage,
         }
     })
 }
@@ -38,9 +40,11 @@ export function parseShaderDiagnostics(rawMessage: string, shaderBuildMeta: Map<
         const meta = shaderBuildMeta.get(channelId)
         const compiledLine = Number(lineText)
         const compiledColumn = Number(columnText)
-        const userLine = meta && compiledLine > meta.prefixLineCount
+        const normalizedMessage = message.trim()
+        const userLineBase = meta && compiledLine > meta.prefixLineCount
             ? compiledLine - meta.prefixLineCount
             : null
+        const userLine = mapUserLine(userLineBase, compiledColumn, normalizedMessage)
 
         diagnostics.push({
             channelId,
@@ -50,7 +54,7 @@ export function parseShaderDiagnostics(rawMessage: string, shaderBuildMeta: Map<
             userLine,
             userColumn:      compiledColumn,
             severity:        getMarkerSeverity(severityText),
-            message:         message.trim(),
+            message:         normalizedMessage,
         })
     }
 
@@ -79,4 +83,16 @@ function isGpuCompilationMessageLike(message: unknown): message is GPUCompilatio
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === 'object'
+}
+
+function mapUserLine(userLineBase: number | null, compiledColumn: number, message: string) {
+    if (!userLineBase || userLineBase <= 0) {
+        return null
+    }
+
+    if (compiledColumn === 1 && /expected\s+'?;'?/u.test(message) && userLineBase > 1) {
+        return userLineBase - 1
+    }
+
+    return userLineBase
 }
