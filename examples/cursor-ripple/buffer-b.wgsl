@@ -1,4 +1,5 @@
 const RIPPLE_SCALE = 1.0;
+const StableDelta: f32 = 1.0 / 60.0;
 
 @fragment
 fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
@@ -45,7 +46,7 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     point_dist = clamp(1.0 - point_dist, 0.0, 1.0);
     point_dist *= ray_mask * mask;
 
-    let time_amt = min(1.0 / 30.0, uniforms.frame) / 0.02;
+    let time_amt = StableDelta / 0.02;
     let point_move_amt = pointer_delta.x;
     let input_strength = point_dist * time_amt * point_move_amt;
 

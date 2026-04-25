@@ -1,0 +1,3 @@
+[build]
+publish = 'dist'
+command = 'npx pnpm i && pnpm build'

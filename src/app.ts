@@ -2316,8 +2316,14 @@ export class App extends HTMLElement {
         // const scaleX = this.canvas.width / rect.width
         // const scaleY = this.canvas.height / rect.height
         
-        this.mouse.x = (event.clientX - rect.left) / rect.width
-        this.mouse.y = 1 - (rect.bottom - event.clientY) / rect.height
+        const nx = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+        const ny = Math.min(1, Math.max(0, 1 - (rect.bottom - event.clientY) / rect.height))
+        const width = Math.max(this.canvas.width - 1, 1)
+        const height = Math.max(this.canvas.height - 1, 1)
+
+        // Snap input to the render grid so sub-pixel layout changes do not create tiny ripple impulses.
+        this.mouse.x = Math.round(nx * width) / width
+        this.mouse.y = Math.round(ny * height) / height
     }
 
     private updateKeyboardState(event: KeyboardEvent, down: number) {

@@ -1,5 +1,6 @@
 const Spped: f32 = 2.0;
 const Decay: f32 = 0.5;
+const StableDelta: f32 = 1.0 / 60.0;
 
 fn sample_force(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> vec4<f32> {
     return max(a, max(b, c));
@@ -12,7 +13,8 @@ fn saturate(x: f32) -> f32 {
 @fragment
 fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let sim_texel = 1.0 / uniforms.resolution;
-    let ripple_offset = sim_texel * 100.0 * Spped * min(1.0 / 30.0, uniforms.frame);
+    let dt = StableDelta;
+    let ripple_offset = sim_texel * 100.0 * Spped * dt;
 
     let inside_ripple = ripple_offset * 1.61;
     let outside_ripple = ripple_offset;
@@ -71,7 +73,7 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         force.z = mix(force.z, force_copy.x * reflection_scale, reflect_left);
     // }
 
-    var damping = 1.0 - (Decay * uniforms.frame);
+    var damping = 1.0 - (Decay * dt);
     force *= max(0.95, damping);
 
     // if uniforms.use_mask > 0.5 {

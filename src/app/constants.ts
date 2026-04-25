@@ -10,6 +10,10 @@ export const DEFAULT_UNIFORM_LAYOUT = calculateUniformLayout(DEFAULT_UNIFORMS)
 export const DEFAULT_UNIFORM_CODE = createUniformCode(DEFAULT_UNIFORMS)
 
 export const BUILTIN_TEXTURES = [
+    { id: 'builtin:London', name: 'London', url: '/textures/London.jpg' },
+    { id: 'builtin:Abstract1', name: 'Abstract1', url: '/textures/Abstract1.jpg' },
+    { id: 'builtin:Abstract2', name: 'Abstract2', url: '/textures/Abstract2.jpg' },
+    { id: 'builtin:Abstract3', name: 'Abstract3', url: '/textures/Abstract3.jpg' },
     { id: 'builtin:fur', name: 'Fur', url: '/textures/fur.png' },
     { id: 'builtin:noise', name: 'Noise', url: '/textures/noise.png' },
     { id: 'builtin:perlin-256', name: 'Perlin 256', url: '/textures/perlin_256.png' },
