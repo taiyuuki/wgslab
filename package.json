@@ -1,7 +1,7 @@
 {
   "name": "wgslab",
   "version": "1.0.0",
-  "description": "",
+  "description": "A WebGPU WGSL shader playground for multi-pass authoring, real-time preview, and project sharing.",
   "main": "index.js",
   "type": "module",
   "scripts": {
@@ -11,7 +11,16 @@
     "lint": "eslint --fix",
     "test": "vitest run"
   },
-  "keywords": [],
+  "keywords": [
+    "webgpu",
+    "wgsl",
+    "shader",
+    "shader-playground",
+    "graphics",
+    "realtime-rendering",
+    "monaco-editor",
+    "vite"
+  ],
   "author": "",
   "license": "ISC",
   "packageManager": "pnpm@10.33.0",
