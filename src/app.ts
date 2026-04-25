@@ -125,6 +125,7 @@ export class App extends HTMLElement {
     private mediaRecorder:           MediaRecorder | null = null
     private recordedChunks:          BlobPart[] = []
     private hidePlayerBarTimer:      number | null = null
+    private shareFeedbackTimer:      number | null = null
     private fullscreenBarHidden = false
     private liveMetricsEnabled = false
     private lastLiveMetricsRefreshMs = 0
@@ -209,6 +210,7 @@ export class App extends HTMLElement {
         window.removeEventListener('beforeunload', this.handleBeforeUnload)
         document.removeEventListener('fullscreenchange', this.handleFullscreenChange)
         this.clearHidePlayerBarTimer()
+        this.clearShareFeedbackTimer()
         this.resizeObserver?.disconnect()
         this.resizeObserver = null
         this.stopRecording()
@@ -859,6 +861,30 @@ export class App extends HTMLElement {
         this.hidePlayerBarTimer = null
     }
 
+    private clearShareFeedbackTimer() {
+        if (this.shareFeedbackTimer === null) {
+            return
+        }
+
+        window.clearTimeout(this.shareFeedbackTimer)
+        this.shareFeedbackTimer = null
+    }
+
+    private showShareCopiedFeedback() {
+        if (!this.shareProjectButton) {
+            return
+        }
+
+        this.clearShareFeedbackTimer()
+        this.shareProjectButton.textContent = 'Copied!'
+        this.shareFeedbackTimer = window.setTimeout(() => {
+            if (this.shareProjectButton) {
+                this.shareProjectButton.textContent = 'Share'
+            }
+            this.shareFeedbackTimer = null
+        }, 1400)
+    }
+
     private scheduleHidePlayerBar() {
         this.clearHidePlayerBarTimer()
         this.hidePlayerBarTimer = window.setTimeout(() => {
@@ -1263,6 +1289,7 @@ export class App extends HTMLElement {
             }],
             textures:        [],
         })
+        this.clearUrlHash()
         clearSavedProjectState()
     }
 
@@ -1907,6 +1934,7 @@ export class App extends HTMLElement {
             }
 
             await this.copyText(url)
+            this.showShareCopiedFeedback()
         }
         catch(err) {
             this.errorMessage = err instanceof Error ? err.message : String(err)
@@ -2055,6 +2083,15 @@ export class App extends HTMLElement {
 
     private formatCycle(cycle: string[]) {
         return formatCycleText(cycle, this.channels)
+    }
+
+    private clearUrlHash() {
+        if (!window.location.hash) {
+            return
+        }
+
+        const cleanUrl = `${window.location.pathname}${window.location.search}`
+        window.history.replaceState(null, '', cleanUrl)
     }
 
     private renderErrorMessage() {
