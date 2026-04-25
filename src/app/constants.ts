@@ -4,7 +4,7 @@ import type { TextureSource } from './types'
 export const PROJECT_STORAGE_KEY = 'wgslab.project.v1'
 export const PROJECT_SCHEMA_VERSION = 1 as const
 
-export const DEFAULT_UNIFORM_NAMES = ['time', 'mouse'] as const satisfies BuiltinUniformName[]
+export const DEFAULT_UNIFORM_NAMES = ['time', 'frame', 'resolution', 'mouse', 'mouse_last'] as const satisfies BuiltinUniformName[]
 export const DEFAULT_UNIFORMS = createUniformValues(DEFAULT_UNIFORM_NAMES)
 export const DEFAULT_UNIFORM_LAYOUT = calculateUniformLayout(DEFAULT_UNIFORMS)
 export const DEFAULT_UNIFORM_CODE = createUniformCode(DEFAULT_UNIFORMS)

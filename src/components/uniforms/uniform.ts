@@ -62,7 +62,7 @@ export class UniformSet extends HTMLElement {
             $checkbox.name = n
             $checkbox.checked = this.checkedUniform.size > 0
                 ? this.checkedUniform.has(n)
-                : ['time', 'mouse', 'keyboard'].includes(n)
+                : ['time', 'mouse', 'mouse_last', 'keyboard'].includes(n)
             $checkbox.className = 'h-4 w-4 rounded border-neutral-700 bg-neutral-950 text-neutral-200 accent-neutral-200'
             $checkbox.addEventListener('change', e => {
                 const target = e.target as HTMLInputElement

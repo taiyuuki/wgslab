@@ -6,8 +6,7 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
     let albedo = textureSample(channel0, channelSampler, uv);
 
     let mouse = uniforms.mouse * 2.0 - 1.0;
-    // let pointer_last = uniforms.mouse_last * 2.0 - 1.0;
-    let pointer_last = uniforms.mouse * 2.0 - 1.0 + 0.1; // 暂时固定工+0.1
+    let pointer_last = uniforms.mouse_last * 2.0 - 1.0;
 
     var pointer_uv = mouse.xy;
     var pointer_uv_last = pointer_last.xy;

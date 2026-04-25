@@ -1,5 +1,5 @@
-const Spped: f32 = 1.0;
-const Decay: f32 = 0.1;
+const Spped: f32 = 2.0;
+const Decay: f32 = 0.5;
 
 fn sample_force(a: vec4<f32>, b: vec4<f32>, c: vec4<f32>) -> vec4<f32> {
     return max(a, max(b, c));
@@ -71,7 +71,6 @@ fn fs_main(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
         force.z = mix(force.z, force_copy.x * reflection_scale, reflect_left);
     // }
 
-    // 更改衰减计算方式
     var damping = 1.0 - (Decay * uniforms.frame);
     force *= max(0.95, damping);
 

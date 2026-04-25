@@ -49,6 +49,10 @@ export const BUILTIN_UNIFORMS = {
         label: 'Mouse',
         type:  'vec3f',
     },
+    mouse_last: {
+        label: 'Mouse Last',
+        type:  'vec3f',
+    },
     keyboard: {
         label: 'Keyboard',
         type:  'vec4f',

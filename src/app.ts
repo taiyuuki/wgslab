@@ -148,6 +148,7 @@ export class App extends HTMLElement {
     private activeChannelId = 'image'
     private channels:                ShaderChannel[] = createDefaultChannels()
     private mouse = { x: 0, y: 0, down: 0 }
+    private mouseLast = { x: 0, y: 0, down: 0 }
     private pressedKeys = new Set<string>()
     private keyboard = { keyCode: 0, down: 0, modifiers: 0 }
 
@@ -1939,6 +1940,7 @@ export class App extends HTMLElement {
         this.setUniformValue('time', [t / 1000])
         this.setUniformValue('frame', [deltaMs / 1000])
         this.setUniformValue('resolution', [this.canvas?.width ?? 0, this.canvas?.height ?? 0])
+        this.setUniformValue('mouse_last', [this.mouseLast.x, this.mouseLast.y, this.mouseLast.down])
         this.setUniformValue('mouse', [this.mouse.x, this.mouse.y, this.mouse.down])
         this.setUniformValue('keyboard', [
             this.keyboard.keyCode,
@@ -1947,6 +1949,9 @@ export class App extends HTMLElement {
             this.keyboard.modifiers,
         ])
         this.unifroms.apply()
+        this.mouseLast.x = this.mouse.x
+        this.mouseLast.y = this.mouse.y
+        this.mouseLast.down = this.mouse.down
     }
 
     private setUniformValue(name: UniformLayout['name'], values: number[]) {
