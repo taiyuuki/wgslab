@@ -198,6 +198,7 @@ export class App extends HTMLElement {
         this.channelTabs?.removeEventListener('click', this.handleChannelTabClick)
         this.channelInputs?.removeEventListener('click', this.handleChannelInputClick)
         this.inputDebugEl?.removeEventListener('click', this.handleInputDebugClick)
+        this.errorPanel?.removeEventListener('click', this.handleErrorPanelClick)
         this.inputPicker?.removeEventListener('click', this.handleInputPickerClick)
         this.fullShaderViewer?.removeEventListener('click', this.handleFullShaderViewerClick)
         this.textureUploadInput?.removeEventListener('change', this.handleTextureUploadChange)
@@ -294,6 +295,7 @@ export class App extends HTMLElement {
         this.channelTabs?.addEventListener('click', this.handleChannelTabClick)
         this.channelInputs?.addEventListener('click', this.handleChannelInputClick)
         this.inputDebugEl?.addEventListener('click', this.handleInputDebugClick)
+        this.errorPanel?.addEventListener('click', this.handleErrorPanelClick)
         this.inputPicker?.addEventListener('click', this.handleInputPickerClick)
         this.fullShaderViewer?.addEventListener('click', this.handleFullShaderViewerClick)
         this.textureUploadInput?.addEventListener('change', this.handleTextureUploadChange)
@@ -628,6 +630,25 @@ export class App extends HTMLElement {
         if (Number.isInteger(index)) {
             this.openInputPicker(index)
         }
+    }
+
+    private readonly handleErrorPanelClick = (event: Event) => {
+        const target = event.target as HTMLElement
+        const button = target.closest<HTMLButtonElement>('[data-error-jump]')
+
+        if (!button) {
+            return
+        }
+
+        const channelId = button.dataset.errorChannelId
+        const line = Number(button.dataset.errorLine)
+        const column = Number(button.dataset.errorColumn)
+
+        if (!channelId || !Number.isInteger(line) || !Number.isInteger(column)) {
+            return
+        }
+
+        this.jumpToShaderDiagnostic(channelId, line, column)
     }
 
     private readonly handleTextureUploadChange = async(event: Event) => {
@@ -1287,7 +1308,7 @@ export class App extends HTMLElement {
                 code:   DEFAULT_NEW_CHANNEL_SHADER,
                 inputs: [],
             }],
-            textures:        [],
+            textures: [],
         })
         this.clearUrlHash()
         clearSavedProjectState()
@@ -2100,7 +2121,50 @@ export class App extends HTMLElement {
         }
 
         this.errorPanel.classList.toggle('hidden', !this.errorMessage)
-        this.errorMessageEl.textContent = this.errorMessage ?? ''
+
+        if (!this.errorMessage) {
+            this.errorMessageEl.replaceChildren()
+
+            return
+        }
+
+        const diagnostics = [...this.shaderDiagnostics.values()].flat()
+
+        if (diagnostics.length === 0) {
+            this.errorMessageEl.textContent = this.errorMessage
+
+            return
+        }
+
+        const items = diagnostics.map(diagnostic => {
+            const container = document.createElement('div')
+            container.className = 'error-message-item'
+            const location = diagnostic.userLine === null
+                ? `${diagnostic.channelName}: generated code ${diagnostic.compiledLine}:${diagnostic.compiledColumn}`
+                : `${diagnostic.channelName}: line ${diagnostic.userLine}:${diagnostic.userColumn}`
+            const detail = document.createElement('span')
+            detail.textContent = `${location} - ${diagnostic.message}`
+
+            if (diagnostic.userLine !== null) {
+                const jumpButton = document.createElement('button')
+                jumpButton.type = 'button'
+                jumpButton.dataset.errorJump = 'true'
+                jumpButton.dataset.errorChannelId = diagnostic.channelId
+                jumpButton.dataset.errorLine = String(diagnostic.userLine)
+                jumpButton.dataset.errorColumn = String(diagnostic.userColumn)
+                jumpButton.className = 'error-jump-button'
+                jumpButton.textContent = 'Go to error'
+                container.append(detail, jumpButton)
+
+                return container
+            }
+
+            container.append(detail)
+
+            return container
+        })
+
+        this.errorMessageEl.replaceChildren(...items)
     }
 
     private mapRenderError(error: unknown) {
@@ -2168,6 +2232,37 @@ export class App extends HTMLElement {
             })
 
         monaco.editor.setModelMarkers(model, 'wgslab', markers)
+    }
+
+    private jumpToShaderDiagnostic(channelId: string, line: number, column: number) {
+        const channel = this.channels.find(item => item.id === channelId)
+
+        if (!channel || !this.editor) {
+            return
+        }
+
+        if (this.activeChannelId !== channelId) {
+            this.saveActiveChannelCode()
+            this.activeChannelId = channelId
+            this.editor.setValue(channel.code)
+            this.renderChannelControls()
+            this.renderEditorDiagnostics()
+            this.persistProjectState()
+        }
+
+        const model = this.editor.getModel()
+
+        if (!model) {
+            return
+        }
+
+        const lineNumber = Math.min(Math.max(line, 1), model.getLineCount())
+        const lineLength = model.getLineMaxColumn(lineNumber)
+        const columnNumber = Math.min(Math.max(column, 1), lineLength)
+
+        this.editor.focus()
+        this.editor.revealLineInCenter(lineNumber)
+        this.editor.setPosition({ lineNumber, column: columnNumber })
     }
 
     private getMarkerSeverity(severityText: string) {

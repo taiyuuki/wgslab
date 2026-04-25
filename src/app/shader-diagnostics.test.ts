@@ -13,8 +13,8 @@ describe('shader-diagnostics', () => {
         ])
         const getMarkerSeverity = () => 8
         const compilationError: ShaderCompilationError = {
-            pass:  'image',
-            cause: '[WGSL error] Shader compilation failed for pass image',
+            pass:     'image',
+            cause:    '[WGSL error] Shader compilation failed for pass image',
             messages: [
                 {
                     message: 'expected ;',
