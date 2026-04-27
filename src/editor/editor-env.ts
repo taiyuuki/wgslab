@@ -28,7 +28,9 @@ monaco.languages.setMonarchTokensProvider('wgsl', {
     typeKeywords: [
         'bool', 'f16', 'f32', 'i32', 'u32', 'void', 'vec2', 'vec3', 'vec4',
         'mat2x2', 'mat2x3', 'mat2x4', 'mat3x2', 'mat3x3', 'mat3x4',
-        'mat4x2', 'mat4x3', 'mat4x4', 'array', 'atomic', 'ptr',
+        'mat4x2', 'mat4x3', 'mat4x4', 'vec2f', 'vec3f', 'vec4f', 'mat2x2f',
+        'mat2x3f', 'mat2x4f', 'mat3x2f', 'mat3x3f', 'mat3x4f',
+        'mat4x2f', 'mat4x3f', 'mat4x4f', 'array', 'atomic', 'ptr',
         'sampler', 'sampler_comparison', 'texture_1d', 'texture_2d',
         'texture_2d_array', 'texture_3d', 'texture_cube', 'texture_cube_array',
         'texture_storage_1d', 'texture_storage_2d', 'texture_storage_2d_array',
@@ -56,8 +58,8 @@ monaco.languages.setMonarchTokensProvider('wgsl', {
     ],
 
     operators: [
-        '=', '>', '<', '!', '~', '?', ':',
-        '==', '<=', '>=', '!=', '&&', '||', '++', '--',
+        '=', '>', '<', '!', '~',
+        '==', '<=', '>=', '!=', '&&', '||', '->',
         '+', '-', '*', '/', '&', '|', '^', '%', '<<', '>>',
         '+=', '-=', '*=', '/=', '&=', '|=', '^=', '%=', '<<=', '>>=',
     ],
@@ -66,7 +68,8 @@ monaco.languages.setMonarchTokensProvider('wgsl', {
 
     tokenizer: {
         root: [
-            [/[$_a-z][\w$]*/, {
+            [/@[A-Z_a-z]\w*/, 'annotation'],
+            [/[A-Z_a-z]\w*/, {
                 cases: {
                     '@typeKeywords': 'keyword.type',
                     '@keywords':     'keyword',
@@ -74,14 +77,13 @@ monaco.languages.setMonarchTokensProvider('wgsl', {
                     '@default':      'identifier',
                 },
             }],
-            [/[A-Z][\w$]*/, 'type.identifier'],
             { include: '@whitespace' },
             [/[()[\]{}]/, '@brackets'],
-            [/[<>](?!@symbols)/, '@brackets'],
             [/@symbols/, { cases: { '@operators': 'operator', '@default': '' } }],
-            [/\d*\.\d+([Ee][+-]?\d+)?/, 'number.float'],
-            [/0[Xx][\dA-Fa-f]+/, 'number.hex'],
-            [/\d+/, 'number'],
+            [/(?:\d+\.\d*|\.\d+)(?:[Ee][+-]?\d+)?[fh]?/, 'number.float'],
+            [/\d+[Ee][+-]?\d+[fh]?/, 'number.float'],
+            [/0[Xx][\dA-Fa-f]+[iu]?/, 'number.hex'],
+            [/\d+[iu]?/, 'number'],
             [/[,.;]/, 'delimiter'],
             [/"([^"\\]|\\.)*$/, 'string.invalid'],
             [/"/, { token: 'string.quote', bracket: '@open', next: '@string' }],
